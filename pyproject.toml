@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nukvah"
+version = "0.1.0"
+description = "Nukvah: an LLM inference engine built from scratch in PyTorch"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["nukvah"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["real: runs the real Qwen2.5-0.5B checkpoint (needs NUKVAH_REAL=1)"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]

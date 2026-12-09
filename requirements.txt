@@ -1,0 +1,12 @@
+# On Windows/CPU install torch FIRST with:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+# (Kaggle already has a GPU build of torch installed.)
+torch>=2.2
+transformers>=4.56
+numpy
+pytest
+matplotlib
+datasets
+fastapi
+uvicorn
+openai
