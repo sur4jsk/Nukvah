@@ -81,8 +81,12 @@ def rope_cos_sin(
           NOT with i+1. So cos/sin of width Dh are the Dh/2 frequencies repeated twice.
     Hint: compute the angles in float32 even if the model runs in fp16.
     """
-    # TODO
-    raise NotImplementedError("TODO: rope_cos_sin")
+    i2 = torch.arange(0, head_dim, 2).float()           # [Dh/2]  0,2,4,...  the "2i" values
+    freqs = 1.0 / (theta ** (i2 / head_dim))            # [Dh/2]  one speed per pair: fast to slow
+    angles = positions.float()[..., None] * freqs       # [B,T,1]*[Dh/2] -> [B,T,Dh/2]  angle = pos x speed
+    angles = torch.cat([angles, angles], dim=-1)        # [B,T,Dh]  repeat, because dim i pairs with i+Dh/2
+    return angles.cos().to(dtype), angles.sin().to(dtype)   # each [B,T,Dh]
+
 
 
 def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
@@ -98,8 +102,12 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     Guiding question: cos/sin have no head dimension. Where do you need to insert one
     so they broadcast against x?
     """
-    # TODO
-    raise NotImplementedError("TODO: apply_rope")
+    cos = cos.unsqueeze(1)                     # [B, T, Dh] -> [B, 1, T, Dh]  broadcast over heads
+    sin = sin.unsqueeze(1)                     # [B, 1, T, Dh]
+    half = x.shape[-1] // 2                    # Dh/2
+    x1, x2 = x[..., :half], x[..., half:]      # each [B, H, T, Dh/2]
+    rotated = torch.cat([-x2, x1], dim=-1)     # rotate_half(x): [B, H, T, Dh]
+    return x * cos + rotated * sin             # [B, H, T, Dh]
 
 
 # ---------------------------------------------------------------------------
@@ -121,12 +129,13 @@ class MLP(nn.Module):
 
     def __init__(self, dim: int, hidden_dim: int):
         super().__init__()
-        # TODO
-        raise NotImplementedError("TODO: MLP.__init__")
+        self.gate_proj = nn.Linear(dim, hidden_dim, bias=False)   # D -> F
+        self.up_proj = nn.Linear(dim, hidden_dim, bias=False)     # D -> F
+        self.down_proj = nn.Linear(hidden_dim, dim, bias=False)   # F -> D
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # TODO
-        raise NotImplementedError("TODO: MLP.forward")
+        # x [B, T, D] -> gate, up [B, T, F] -> product [B, T, F] -> out [B, T, D]
+        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
 
 
 # ---------------------------------------------------------------------------
@@ -166,8 +175,15 @@ class Attention(nn.Module):
 
     def __init__(self, config: ModelConfig):
         super().__init__()
-        # TODO
-        raise NotImplementedError("TODO: Attention.__init__")
+        self.num_heads = config.num_attention_heads        # H
+        self.num_kv_heads = config.num_key_value_heads     # Hkv
+        self.head_dim = config.head_dim                    # Dh
+        self.n_rep = self.num_heads // self.num_kv_heads   # query heads per kv head
+        D = config.hidden_size
+        self.q_proj = nn.Linear(D, self.num_heads * self.head_dim, bias=True)
+        self.k_proj = nn.Linear(D, self.num_kv_heads * self.head_dim, bias=True)
+        self.v_proj = nn.Linear(D, self.num_kv_heads * self.head_dim, bias=True)
+        self.o_proj = nn.Linear(self.num_heads * self.head_dim, D, bias=False)
 
     def forward(
         self,
@@ -178,8 +194,39 @@ class Attention(nn.Module):
         layer_idx: int = 0,
         attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        # TODO
-        raise NotImplementedError("TODO: Attention.forward")
+        if kv_cache is not None or attn_mask is not None:
+            raise NotImplementedError("Week 2/4: KV cache and padding mask not written yet")
+        B, T, _ = x.shape
+        H, Hkv, Dh = self.num_heads, self.num_kv_heads, self.head_dim
+
+        # 1. project, then split the last dim into heads and move heads before time
+        q = self.q_proj(x).view(B, T, H, Dh).transpose(1, 2)      # [B, H, T, Dh]
+        k = self.k_proj(x).view(B, T, Hkv, Dh).transpose(1, 2)    # [B, Hkv, T, Dh]
+        v = self.v_proj(x).view(B, T, Hkv, Dh).transpose(1, 2)    # [B, Hkv, T, Dh]
+
+        # 2. RoPE on q and k only (v carries content, not position)
+        q = apply_rope(q, cos, sin)
+        k = apply_rope(k, cos, sin)
+
+        # 3. GQA: each kv head serves n_rep query heads -> copy it n_rep times
+        k = k.repeat_interleave(self.n_rep, dim=1)                # [B, H, S, Dh]
+        v = v.repeat_interleave(self.n_rep, dim=1)                # [B, H, S, Dh]
+        S = k.shape[2]
+
+        # 4. scaled dot-product scores
+        scores = (q @ k.transpose(-2, -1)) / (Dh ** 0.5)          # [B, H, T, S]
+
+        # 5. causal mask: query i (absolute pos S-T+i) may see keys 0..S-T+i
+        causal = torch.ones(T, S, dtype=torch.bool, device=x.device).tril(diagonal=S - T)
+        scores = scores.masked_fill(~causal, float("-inf"))       # [B, H, T, S]
+
+        # 6. softmax in float32 for stability, then weight the values
+        probs = torch.softmax(scores.float(), dim=-1).to(q.dtype)  # [B, H, T, S]
+        out = probs @ v                                            # [B, H, T, Dh]
+
+        # 7. merge heads back and project out
+        out = out.transpose(1, 2).reshape(B, T, H * Dh)           # [B, T, H*Dh]
+        return self.o_proj(out)                                    # [B, T, D]
 
 
 # ---------------------------------------------------------------------------
