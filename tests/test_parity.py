@@ -141,6 +141,9 @@ def _hf_greedy(hf, ids, n):
         max_new_tokens=n,
         min_new_tokens=n,
         do_sample=False,
+        # Qwen2.5-Instruct ships a generation_config with repetition_penalty > 1, which
+        # HF applies even when do_sample=False. Turn it off so this is pure argmax.
+        repetition_penalty=1.0,
         pad_token_id=0,
     )
     return out
