@@ -81,7 +81,7 @@ def rope_cos_sin(
           NOT with i+1. So cos/sin of width Dh are the Dh/2 frequencies repeated twice.
     Hint: compute the angles in float32 even if the model runs in fp16.
     """
-    i2 = torch.arange(0, head_dim, 2).float()           # [Dh/2]  0,2,4,...  the "2i" values
+    i2 = torch.arange(0, head_dim, 2, device=positions.device).float()           # [Dh/2]  0,2,4,...  the "2i" values
     freqs = 1.0 / (theta ** (i2 / head_dim))            # [Dh/2]  one speed per pair: fast to slow
     angles = positions.float()[..., None] * freqs       # [B,T,1]*[Dh/2] -> [B,T,Dh/2]  angle = pos x speed
     angles = torch.cat([angles, angles], dim=-1)        # [B,T,Dh]  repeat, because dim i pairs with i+Dh/2
