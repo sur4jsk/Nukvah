@@ -35,8 +35,15 @@ def generate_naive(
     Question to answer in your notes: if the prompt is T0 tokens, how many token
     positions in total does this loop push through the model to generate N tokens?
     """
-    # TODO
-    raise NotImplementedError("TODO: generate_naive")
+    ids = input_ids                                     # [1, T0]
+    for _ in range(max_new_tokens):
+        logits = model(ids)                             # [1, T, V]  re-runs EVERY token
+        next_logits = logits[:, -1, :]                  # [1, V]     only the last position
+        next_id = next_logits.argmax(dim=-1, keepdim=True)  # [1, 1]  greedy: highest score
+        ids = torch.cat([ids, next_id], dim=1)          # [1, T+1]   append and go again
+        if eos_token_id is not None and next_id.item() == eos_token_id:
+            break                                       # EOS is kept in the output
+    return ids                                          # [1, T0 + n]
 
 
 @torch.no_grad()
