@@ -249,8 +249,10 @@ class Block(nn.Module):
 
     def __init__(self, config: ModelConfig):
         super().__init__()
-        # TODO
-        raise NotImplementedError("TODO: Block.__init__")
+        self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.self_attn = Attention(config)
+        self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.mlp = MLP(config.hidden_size, config.intermediate_size)
 
     def forward(
         self,
@@ -261,8 +263,12 @@ class Block(nn.Module):
         layer_idx: int = 0,
         attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        # TODO
-        raise NotImplementedError("TODO: Block.forward")
+        # 1. "talk to friends": attention on the normalised x, add the result back
+        h = self.self_attn(self.input_layernorm(x), cos, sin, kv_cache, layer_idx, attn_mask)
+        x = x + h                                                  # [B, T, D]
+        # 2. "think alone": MLP on the normalised x, add the result back
+        x = x + self.mlp(self.post_attention_layernorm(x))         # [B, T, D]
+        return x
 
 
 # ---------------------------------------------------------------------------
@@ -292,8 +298,10 @@ class Model(nn.Module):
 
     def __init__(self, config: ModelConfig):
         super().__init__()
-        # TODO
-        raise NotImplementedError("TODO: Model.__init__")
+        self.config = config
+        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)   # [V, D]
+        self.layers = nn.ModuleList(Block(config) for _ in range(config.num_hidden_layers))
+        self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(
         self,
@@ -302,8 +310,21 @@ class Model(nn.Module):
         kv_cache: Optional["KVCache"] = None,
         attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        # TODO
-        raise NotImplementedError("TODO: Model.forward")
+        B, T = input_ids.shape
+        if positions is None:
+            # Week 1: 0..T-1 for every row. (Week 2: start from the cache length.)
+            positions = torch.arange(T, device=input_ids.device).expand(B, T)   # [B, T]
+
+        x = self.embed_tokens(input_ids)                           # [B, T, D]
+        # one cos/sin table, shared by all layers
+        cos, sin = rope_cos_sin(
+            positions, self.config.head_dim, self.config.rope_theta, dtype=x.dtype
+        )                                                          # each [B, T, Dh]
+        for i, layer in enumerate(self.layers):
+            x = layer(x, cos, sin, kv_cache, i, attn_mask)         # [B, T, D]
+        x = self.norm(x)                                           # [B, T, D]
+        # tied LM head: reuse the embedding matrix [V, D] -> x @ W^T
+        return x @ self.embed_tokens.weight.T                      # [B, T, V]
 
 
 # ---------------------------------------------------------------------------
