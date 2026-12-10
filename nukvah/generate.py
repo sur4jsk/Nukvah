@@ -1,8 +1,4 @@
-"""Text generation loops.  (generate_naive: week 1, generate_cached: week 2.)
-
-Both functions do greedy decoding (always pick the argmax token) so that the output
-is deterministic and can be compared token-for-token against Hugging Face.
-"""
+"""Greedy text generation."""
 
 from __future__ import annotations
 
@@ -20,30 +16,25 @@ def generate_naive(
     max_new_tokens: int,
     eos_token_id: Optional[int] = None,
 ) -> torch.Tensor:
-    """Greedy generation WITHOUT a KV cache.
+    """Greedy decoding without a KV cache (recomputes the full sequence each step).
 
     Args:
-        input_ids:      LongTensor [1, T0] (the prompt)
-        max_new_tokens: number of tokens to generate
-        eos_token_id:   stop early once this token is produced (it is kept in the output)
+        model: the language model.
+        input_ids: [1, T0] prompt token ids.
+        max_new_tokens: maximum number of tokens to generate.
+        eos_token_id: if given, stop after this token is generated (it is kept).
+
     Returns:
-        LongTensor [1, T0 + n] with n <= max_new_tokens
-
-    Every step re-runs the whole sequence through the model and only uses the logits
-    of the LAST position ([1, T, V] -> [1, V]).
-
-    Question to answer in your notes: if the prompt is T0 tokens, how many token
-    positions in total does this loop push through the model to generate N tokens?
+        [1, T0 + n] token ids, n <= max_new_tokens.
     """
-    ids = input_ids                                     # [1, T0]
+    ids = input_ids
     for _ in range(max_new_tokens):
-        logits = model(ids)                             # [1, T, V]  re-runs EVERY token
-        next_logits = logits[:, -1, :]                  # [1, V]     only the last position
-        next_id = next_logits.argmax(dim=-1, keepdim=True)  # [1, 1]  greedy: highest score
-        ids = torch.cat([ids, next_id], dim=1)          # [1, T+1]   append and go again
+        logits = model(ids)                                      # [1, T, V]
+        next_id = logits[:, -1, :].argmax(dim=-1, keepdim=True)  # [1, 1]
+        ids = torch.cat([ids, next_id], dim=1)
         if eos_token_id is not None and next_id.item() == eos_token_id:
-            break                                       # EOS is kept in the output
-    return ids                                          # [1, T0 + n]
+            break
+    return ids
 
 
 @torch.no_grad()
