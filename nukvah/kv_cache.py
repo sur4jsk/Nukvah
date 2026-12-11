@@ -34,8 +34,11 @@ class KVCache:
         dtype: torch.dtype = torch.float32,
         device: torch.device | str = "cpu",
     ):
-        # TODO: allocate storage and track how many positions are filled
-        raise NotImplementedError("TODO: KVCache.__init__")
+        shape = (batch_size, num_kv_heads, max_seq_len, head_dim)  # [B, Hkv, Smax, Dh]
+        self.k = [torch.empty(shape, dtype=dtype, device=device) for _ in range(num_layers)]
+        self.v = [torch.empty(shape, dtype=dtype, device=device) for _ in range(num_layers)]
+        self.max_seq_len = max_seq_len
+        self._pos = 0  # positions filled so far (the "bookmark")
 
     @classmethod
     def for_model(cls, model, batch_size: int, max_seq_len: int) -> "KVCache":
@@ -55,8 +58,7 @@ class KVCache:
     @property
     def seq_len(self) -> int:
         """Number of positions already stored (S before this forward call)."""
-        # TODO
-        raise NotImplementedError("TODO: KVCache.seq_len")
+        return self._pos
 
     def update(
         self, layer_idx: int, k: torch.Tensor, v: torch.Tensor
@@ -72,10 +74,17 @@ class KVCache:
         sequence length should only advance once per forward pass. Where do you
         advance it? (One option: an explicit `advance(T)` called by Model.forward.)
         """
-        # TODO
-        raise NotImplementedError("TODO: KVCache.update")
+        S, T = self._pos, k.shape[2]
+        if S + T > self.max_seq_len:
+            raise ValueError(f"KV cache full: {S} + {T} > {self.max_seq_len}")
+        self.k[layer_idx][:, :, S : S + T] = k
+        self.v[layer_idx][:, :, S : S + T] = v
+        return self.k[layer_idx][:, :, : S + T], self.v[layer_idx][:, :, : S + T]
+
+    def advance(self, T: int) -> None:
+        """Move the fill counter by T. Call once per forward pass, after all layers."""
+        self._pos += T
 
     def reset(self) -> None:
         """Forget everything (reuse the buffers for a new prompt)."""
-        # TODO
-        raise NotImplementedError("TODO: KVCache.reset")
+        self._pos = 0  # old data stays in the buffers but is never read past seq_len
