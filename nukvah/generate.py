@@ -56,5 +56,18 @@ def generate_cached(
     Hint: create the cache with max_seq_len = T0 + max_new_tokens.
     Hint: during decode, what position does the new token have?
     """
-    # TODO
-    raise NotImplementedError("TODO: generate_cached")
+    from .kv_cache import KVCache
+
+    T0 = input_ids.shape[1]
+    cache = KVCache.for_model(model, batch_size=1, max_seq_len=T0 + max_new_tokens)
+
+    logits = model(input_ids, kv_cache=cache)                    # prefill: [1, T0, V]
+    ids = input_ids
+    for step in range(max_new_tokens):
+        next_id = logits[:, -1, :].argmax(dim=-1, keepdim=True)  # [1, 1]
+        ids = torch.cat([ids, next_id], dim=1)
+        if eos_token_id is not None and next_id.item() == eos_token_id:
+            break
+        if step < max_new_tokens - 1:                            # skip a wasted last forward
+            logits = model(next_id, kv_cache=cache)              # decode: [1, 1, V]
+    return ids

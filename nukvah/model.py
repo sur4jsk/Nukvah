@@ -101,7 +101,10 @@ class Attention(nn.Module):
     Args (forward):
         x: [B, T, D].
         cos, sin: [B, T, Dh] rotary tables.
-        kv_cache, layer_idx, attn_mask: reserved; not yet supported.
+        kv_cache: optional KVCache; this call's k/v are appended and attention
+            runs over all S cached positions.
+        layer_idx: which layer's slot in the cache to use.
+        attn_mask: reserved (Week 4); not yet supported.
 
     Returns:
         [B, T, D].
@@ -128,8 +131,8 @@ class Attention(nn.Module):
         layer_idx: int = 0,
         attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        if kv_cache is not None or attn_mask is not None:
-            raise NotImplementedError("kv_cache and attn_mask are not supported yet")
+        if attn_mask is not None:
+            raise NotImplementedError("attn_mask is not supported yet")
         B, T, _ = x.shape
         H, Hkv, Dh = self.num_heads, self.num_kv_heads, self.head_dim
 
@@ -139,6 +142,10 @@ class Attention(nn.Module):
 
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
+
+        if kv_cache is not None:
+            # Store this call's (already rotated) k/v; get back all S = S_old + T positions.
+            k, v = kv_cache.update(layer_idx, k, v)               # [B, Hkv, S, Dh]
 
         # Share each kv head across n_rep query heads.
         k = k.repeat_interleave(self.n_rep, dim=1)                # [B, H, S, Dh]
@@ -186,8 +193,10 @@ class Model(nn.Module):
 
     Args (forward):
         input_ids: [B, T] token ids.
-        positions: [B, T] token positions. Defaults to 0..T-1 for every row.
-        kv_cache, attn_mask: reserved; not yet supported.
+        positions: [B, T] token positions. Defaults to S..S+T-1, where S is the
+            number of tokens already in kv_cache (0 without a cache).
+        kv_cache: optional KVCache, filled in place and advanced by T.
+        attn_mask: reserved (Week 4); not yet supported.
 
     Returns:
         Logits [B, T, V].
@@ -209,7 +218,8 @@ class Model(nn.Module):
     ) -> torch.Tensor:
         B, T = input_ids.shape
         if positions is None:
-            positions = torch.arange(T, device=input_ids.device).expand(B, T)
+            S = kv_cache.seq_len if kv_cache is not None else 0
+            positions = torch.arange(S, S + T, device=input_ids.device).expand(B, T)
 
         x = self.embed_tokens(input_ids)                           # [B, T, D]
         cos, sin = rope_cos_sin(
@@ -217,6 +227,8 @@ class Model(nn.Module):
         )                                                          # [B, T, Dh]
         for i, layer in enumerate(self.layers):
             x = layer(x, cos, sin, kv_cache, i, attn_mask)
+        if kv_cache is not None:
+            kv_cache.advance(T)  # once per forward pass, after every layer has written
         x = self.norm(x)
         return x @ self.embed_tokens.weight.T                      # [B, T, V]
 
