@@ -1,0 +1,60 @@
+# Dev log
+
+One entry per working day, 3 to 5 lines: what I did, what broke, the numbers, what's next.
+Link issues (`#12`) and commits (`abc1234`) so the log points straight at the code.
+Concept write-ups live in [`docs/`](docs/); the headline numbers live in the [README](README.md#results).
+
+Template:
+
+```
+## YYYY-MM-DD · Week N, Day M: <one-line title>
+- Did:
+- Broke / learned:
+- Numbers:
+- Next:
+```
+
+---
+
+## Week 2: KV cache ([notes](docs/week2.md))
+
+### Day 7: SDPA backend and the Week 2 benchmark
+- Did: added `F.scaled_dot_product_attention` beside the manual attention (`ATTN_IMPL` switch), `test_attention_backends_agree`, `--attn` bench flag. Commits `521174b`, `1b82a9b`.
+- Learned: `is_causal=True` is aligned top-left, so it's wrong for a chunk on top of a cache. A chunk needs the bottom-right `tril(diagonal=S-T)` mask.
+- Numbers (T4, fp16): cached + SDPA **42.1 tok/s**, flat from 32 to 2048 tokens, **1.36x HF**. SDPA alone gives +21% over manual (34.9 → 42.1).
+- Next: Week 3, quantization. Still overhead-bound (~24 ms/token vs a ~3.3 ms bandwidth floor).
+
+### Day 6: cache wired into the model
+- Did: `Attention` writes/reads the cache (after RoPE, before the GQA repeat), positions start at `S`, `Model.forward` calls `advance(T)` once, `generate_cached` = prefill + decode loop. Commit `cc6c082`.
+- Learned: positions must start at the cache length, or every decode token gets RoPE position 0 and the logits drift silently.
+- Numbers: all 4 cache tests green. Laptop suite 15 passed, 8 failed (Week 3/4 TODOs), 1 skipped.
+- Next: SDPA and benchmark.
+
+### Day 5: `KVCache` class
+- Did: preallocated `[B, Hkv, max_len, Dh]` buffers per layer, `update()` writes in place and returns views, `advance()`, `reset()`. Passes `scripts/check_kvcache.py`.
+- Learned: the bookmark moves once per forward pass, not per layer (otherwise it jumps 24·T).
+- Numbers: 12 KiB/token in fp16 → 384 MiB for 32k context (2.6 GiB with plain MHA).
+- Next: wire the cache through Attention and Model.
+
+## Week 1: the forward pass ([notes](docs/week1.md))
+
+### Day 4: `generate_naive` and the first T4 benchmark
+- Did: greedy loop matching HF token for token. Real 0.5B model running on Kaggle.
+- Broke: `torch.arange` defaulted to CPU while positions were on GPU (fix: `device=positions.device`). HF tokens differed because Qwen's `generation_config` sets `repetition_penalty=1.1`, even in greedy mode.
+- Numbers (T4, fp16): naive 33.4 / 33.3 / 26.3 tok/s at 32 / 128 / 512 new tokens. HF ~30 flat.
+- Next: Week 2, KV cache.
+
+### Day 3: `Block` and `Model.forward`
+- Did: pre-norm blocks, `nn.ModuleList` of 24 layers, final norm, tied LM head.
+- Numbers: `test_logits_match` and `test_logits_match_batched` pass (9 passed).
+- Next: `generate_naive`.
+
+### Day 2: RMSNorm, RoPE, SwiGLU MLP, GQA attention
+- Did: all four components, matching HF's Qwen2 (attention max diff 0.0).
+- Broke: one-character RoPE bug, `cat([angles, -angles])`. The minus belongs in `rotate_half`, not in the tables.
+- Next: `Block` and `Model`.
+
+### Day 1 (2026-12-07): setup
+- Did: scaffold, venv with CPU torch, GitHub repo, Kaggle T4 notebook.
+- Broke: `git init` in the wrong folder (fix: delete that `.git`). Kaggle GPU greyed out until phone verification. `Nukvah` ≠ `nukvah` on Linux. Ran git from the wrong folder (no `pyproject.toml`).
+- Next: RMSNorm.

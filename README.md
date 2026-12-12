@@ -8,6 +8,7 @@ The model (RMSNorm, rotary embeddings, grouped-query attention, SwiGLU MLP, tied
 
 - Full Qwen2 forward pass; logits match Hugging Face on the real 0.5B checkpoint (atol 2e-3, fp32).
 - Greedy generation; output matches Hugging Face `generate` token for token.
+- Preallocated KV cache and `F.scaled_dot_product_attention` backend; cached output matches uncached exactly.
 - Work in progress: everything beyond the above.
 
 ## Results
@@ -17,9 +18,19 @@ Kaggle Tesla T4, fp16, 47-token prompt, greedy decoding.
 | Implementation | 32 new tokens | 128 new tokens | 512 new tokens | Peak memory |
 |---|---|---|---|---|
 | nukvah, no KV cache | 33.4 tok/s | 33.3 tok/s | 26.3 tok/s | 1.05 – 1.35 GB |
+| nukvah, KV cache + SDPA | 42.4 tok/s | 42.6 tok/s | 42.1 tok/s | 1.02 – 1.05 GB |
 | HF Transformers `generate` | 30.0 tok/s | 30.2 tok/s | 30.0 tok/s | ~1.02 GB |
 
 Without a cache every step recomputes the whole sequence, so throughput falls as the output grows. Both implementations are well below the T4's memory-bandwidth limit for this model (~300 tok/s), which indicates per-token Python and kernel-launch overhead dominates at this size.
+
+With the KV cache, throughput stays flat out to 2048 new tokens (42.1 tok/s, 1.36x HF). Full write-ups: [Week 1](docs/week1.md), [Week 2](docs/week2.md).
+
+## How I track progress
+
+- **Tasks:** each step of the plan is a [GitHub issue](https://github.com/sur4jsk/nukvah/issues), grouped into one [milestone](https://github.com/sur4jsk/nukvah/milestones) per week. Commits close them with `Closes #N`.
+- **Daily log:** [`LOG.md`](LOG.md), a few lines per working day: what I did, what broke, the numbers, what's next.
+- **Concepts:** [`docs/`](docs/) has one write-up per week, with diagrams.
+- **Numbers:** every benchmark run is appended to [`results/bench.jsonl`](results/bench.jsonl); the table above holds the headline results.
 
 ## Layout
 
@@ -31,6 +42,8 @@ nukvah/
 tests/          parity tests against Hugging Face (tiny random model; real model opt-in)
 bench/          throughput and perplexity benchmarks
 results/        bench.jsonl, one row per benchmark run
+docs/           weekly write-ups and diagrams
+LOG.md          daily dev log
 ```
 
 ## Setup
