@@ -30,6 +30,9 @@ def main():
     series = defaultdict(dict)  # label -> {new_tokens: tok/s}, latest row wins
     for r in rows:
         label = f'{r["impl"]} {r["dtype"]}' + ("" if r["quant"] == "none" else f' {r["quant"]}')
+        if r.get("attn"):
+            label += f' {r["attn"]}'
+
         series[label][r["new_tokens"]] = r["tok_per_s"]
 
     fig, ax = plt.subplots(figsize=(7, 4.5))

@@ -4,6 +4,7 @@ Examples (on Kaggle):
     python bench/bench_generate.py --impl naive
     python bench/bench_generate.py --impl cached --new-tokens 32 128 512
     python bench/bench_generate.py --impl hf
+    python bench/bench_generate.py --impl cached --attn manual --new-tokens 32 128 512 2048
     python bench/bench_generate.py --impl cached --quant int8
 """
 
@@ -39,6 +40,8 @@ def main():
     p.add_argument("--quant", choices=["none", "int8", "int4"], default="none")
     p.add_argument("--group-size", type=int, default=128)
     p.add_argument("--repeats", type=int, default=3)
+    p.add_argument("--attn", choices=["sdpa", "manual"], default="sdpa",
+                   help="attention backend for naive/cached (ignored for hf)")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--note", default="", help="free text saved with the row")
     a = p.parse_args()
@@ -46,6 +49,9 @@ def main():
     if a.device == "cpu" and a.dtype == "fp16":
         print("fp16 on CPU is slow/unsupported for some ops; switching to fp32")
         a.dtype = "fp32"
+
+    import nukvah.model
+    nukvah.model.ATTN_IMPL = a.attn
 
     model, tok = load_models(a.model, a.impl, DTYPES[a.dtype], a.device, a.quant, a.group_size)
     msgs = [{"role": "user", "content": PROMPT}]
@@ -66,7 +72,7 @@ def main():
         generated = out.shape[1] - ids.shape[1]
         best = min(times)
         append_row({
-            "kind": "generate", "impl": a.impl, "model": a.model, "dtype": a.dtype, "quant": a.quant,
+            "kind": "generate", "impl": a.impl, "attn": None if a.impl == "hf" else a.attn, "model": a.model, "dtype": a.dtype, "quant": a.quant,
             "device": device_name(a.device), "prompt_len": ids.shape[1], "new_tokens": generated,
             "seconds": round(best, 4), "tok_per_s": round(generated / best, 2),
             "peak_mem_mb": round(torch.cuda.max_memory_allocated() / 1e6, 1) if a.device.startswith("cuda") else None,

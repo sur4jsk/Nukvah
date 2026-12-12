@@ -20,6 +20,10 @@ from .config import ModelConfig
 if TYPE_CHECKING:
     from .kv_cache import KVCache
 
+# Attention backend: "sdpa" = F.scaled_dot_product_attention (fused kernel),
+# "manual" = the hand-written softmax(QK^T/sqrt(Dh))V from Week 1. Same maths.
+ATTN_IMPL = "sdpa"
+
 
 class RMSNorm(nn.Module):
     """Root-mean-square layer norm (Zhang & Sennrich, 2019).
@@ -152,13 +156,21 @@ class Attention(nn.Module):
         v = v.repeat_interleave(self.n_rep, dim=1)                # [B, H, S, Dh]
         S = k.shape[2]
 
-        scores = (q @ k.transpose(-2, -1)) / (Dh ** 0.5)          # [B, H, T, S]
-        # Query i is at absolute position S - T + i.
-        causal = torch.ones(T, S, dtype=torch.bool, device=x.device).tril(diagonal=S - T)
-        scores = scores.masked_fill(~causal, float("-inf"))
-
-        probs = torch.softmax(scores.float(), dim=-1).to(q.dtype)  # [B, H, T, S]
-        out = probs @ v                                            # [B, H, T, Dh]
+        if ATTN_IMPL == "sdpa":
+            if T == S:    # prefill / no cache: plain causal triangle
+                out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            elif T == 1:  # decode: the single new token sees every key, no mask
+                out = F.scaled_dot_product_attention(q, k, v)
+            else:         # chunk on top of a cache: is_causal would align top-left (wrong)
+                causal = torch.ones(T, S, dtype=torch.bool, device=x.device).tril(diagonal=S - T)
+                out = F.scaled_dot_product_attention(q, k, v, attn_mask=causal)
+        else:
+            scores = (q @ k.transpose(-2, -1)) / (Dh ** 0.5)      # [B, H, T, S]
+            # Query i is at absolute position S - T + i.
+            causal = torch.ones(T, S, dtype=torch.bool, device=x.device).tril(diagonal=S - T)
+            scores = scores.masked_fill(~causal, float("-inf"))
+            probs = torch.softmax(scores.float(), dim=-1).to(q.dtype)  # [B, H, T, S]
+            out = probs @ v                                        # [B, H, T, Dh]
         out = out.transpose(1, 2).reshape(B, T, H * Dh)           # [B, T, H*Dh]
         return self.o_proj(out)                                    # [B, T, D]
 

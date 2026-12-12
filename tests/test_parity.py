@@ -192,6 +192,29 @@ def test_cached_equals_naive(tiny_model, prompt_ids, n_new):
     assert cached.tolist() == naive.tolist()
 
 
+@pytest.mark.parametrize("impl", ["manual", "sdpa"])
+def test_attention_backends_agree(tiny_model, prompt_ids, impl, monkeypatch):
+    """SDPA and the hand-written attention must give the same logits, with and without
+    a cache (prefill 8 tokens, a 3-token chunk, then 1-token decode steps)."""
+    import nukvah.model as m
+    from nukvah.kv_cache import KVCache
+
+    T = prompt_ids.shape[1]
+    monkeypatch.setattr(m, "ATTN_IMPL", "manual")
+    with torch.no_grad():
+        ref = tiny_model(prompt_ids)
+    monkeypatch.setattr(m, "ATTN_IMPL", impl)
+    with torch.no_grad():
+        full = tiny_model(prompt_ids)
+        cache = KVCache.for_model(tiny_model, batch_size=1, max_seq_len=T)
+        pieces = [tiny_model(prompt_ids[:, :8], kv_cache=cache),
+                  tiny_model(prompt_ids[:, 8:11], kv_cache=cache)]
+        for t in range(11, T):
+            pieces.append(tiny_model(prompt_ids[:, t : t + 1], kv_cache=cache))
+    torch.testing.assert_close(full, ref, atol=ATOL, rtol=0)
+    torch.testing.assert_close(torch.cat(pieces, dim=1), ref, atol=ATOL, rtol=0)
+
+
 # ----------------------------------------------------------------- real model (Kaggle)
 @pytest.mark.real
 @pytest.mark.skipif(not REAL, reason="set NUKVAH_REAL=1 to run against the real checkpoint")
