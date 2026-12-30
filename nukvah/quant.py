@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 # ---------------------------------------------------------------------------
@@ -18,31 +19,43 @@ import torch.nn as nn
 class Int8Linear(nn.Module):
     """Drop-in replacement for nn.Linear with int8 weights.
 
-    Buffers to store (use register_buffer so .to(device) moves them):
+    Buffers (not Parameters: nothing here is trained, but .to(device) still moves them):
         weight_q: int8    [out_features, in_features]
         scale:    float   [out_features]   (one scale per output row = "per-channel")
         bias:     float   [out_features] or None
 
     Symmetric means: w ~= weight_q * scale, with weight_q in [-127, 127] and no zero-point.
-
-    Guiding question: for one output row, which value of the row should map to 127?
+    The largest |w| in each row maps to +-127, so scale = max|row| / 127.
     """
 
     def __init__(self, in_features: int, out_features: int, bias: bool = True):
         super().__init__()
-        # TODO
-        raise NotImplementedError("TODO: Int8Linear.__init__")
+        self.in_features = in_features
+        self.out_features = out_features
+        self.register_buffer("weight_q", torch.zeros(out_features, in_features, dtype=torch.int8))
+        self.register_buffer("scale", torch.ones(out_features))
+        self.register_buffer("bias", torch.zeros(out_features) if bias else None)
 
     @classmethod
     def from_linear(cls, linear: nn.Linear) -> "Int8Linear":
         """Quantise an existing nn.Linear."""
-        # TODO
-        raise NotImplementedError("TODO: Int8Linear.from_linear")
+        w = linear.weight.detach()                                 # [out, in]
+        wf = w.float()                                             # do the maths in fp32
+        max_abs = wf.abs().amax(dim=1)                             # [out]
+        scale = max_abs.clamp_min(1e-8) / 127                      # [out], safe for all-zero rows
+        weight_q = torch.round(wf / scale[:, None]).clamp(-127, 127).to(torch.int8)  # [out, in]
+
+        q = cls(linear.in_features, linear.out_features, bias=linear.bias is not None)
+        q.weight_q = weight_q
+        q.scale = scale.to(w.dtype)                                # model dtype, e.g. fp16
+        if linear.bias is not None:
+            q.bias = linear.bias.detach().clone()
+        return q
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x [..., in_features] -> [..., out_features]"""
-        # TODO
-        raise NotImplementedError("TODO: Int8Linear.forward")
+        w = self.weight_q.to(self.scale.dtype) * self.scale[:, None]  # [out, in] * [out, 1]
+        return F.linear(x, w, self.bias)                              # x @ w.T + bias
 
 
 # ---------------------------------------------------------------------------
@@ -104,11 +117,20 @@ def quantize_model(model: nn.Module, bits: int = 8, group_size: int = 128) -> nn
 
     Leave embed_tokens alone (it is an nn.Embedding and is also the tied lm_head).
     Returns the same model object, modified in place.
-
-    Hint: model.named_modules() + setattr on the parent module.
     """
-    # TODO
-    raise NotImplementedError("TODO: quantize_model")
+    if bits not in (4, 8):
+        raise ValueError(f"bits must be 4 or 8, got {bits}")
+
+    # list() because we replace modules while walking the tree.
+    for parent in list(model.layers.modules()):
+        for name, child in list(parent.named_children()):
+            if type(child) is nn.Linear:
+                if bits == 8:
+                    new = Int8Linear.from_linear(child)
+                else:
+                    new = Int4Linear.from_linear(child, group_size=group_size)
+                setattr(parent, name, new)
+    return model
 
 
 def model_size_mb(model: nn.Module) -> float:
