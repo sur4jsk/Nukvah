@@ -11,6 +11,7 @@ The model (RMSNorm, rotary embeddings, grouped-query attention, SwiGLU MLP, tied
 - Preallocated KV cache and `F.scaled_dot_product_attention` backend; cached output matches uncached exactly.
 - Weight-only int8 quantization (per-channel, symmetric): 36% smaller, perplexity unchanged within 0.3%.
 - Weight-only INT4 quantization (group-wise, packed two per byte): 52-54% smaller, perplexity up 20-41% depending on group size.
+- Batched greedy decoding for prompts of different lengths (left padding + attention mask); each row matches running it alone.
 - Work in progress: everything beyond the above.
 
 ## Results
