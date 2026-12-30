@@ -73,6 +73,7 @@ def main():
         best = min(times)
         append_row({
             "kind": "generate", "impl": a.impl, "attn": None if a.impl == "hf" else a.attn, "model": a.model, "dtype": a.dtype, "quant": a.quant,
+            "group_size": a.group_size if a.quant == "int4" else None,
             "device": device_name(a.device), "prompt_len": ids.shape[1], "new_tokens": generated,
             "seconds": round(best, 4), "tok_per_s": round(generated / best, 2),
             "peak_mem_mb": round(torch.cuda.max_memory_allocated() / 1e6, 1) if a.device.startswith("cuda") else None,

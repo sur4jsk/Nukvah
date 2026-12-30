@@ -16,7 +16,13 @@ Template:
 
 ---
 
-## Week 3: quantization
+## Week 3: quantization ([notes](docs/week3.md))
+
+### 2026-12-30: INT4 and the Week 3 benchmark ([#4](https://github.com/sur4jsk/nukvah/issues/4), [#5](https://github.com/sur4jsk/nukvah/issues/5))
+- Did: `pack_int4` / `unpack_int4` and `Int4Linear` (one scale per group of 32/64/128 columns). Commit `0dfd79c`. T4 sweep over the three group sizes.
+- Learned: quantization is a memory win first. It only becomes a speed win when the kernel reads the packed weights directly instead of rebuilding fp16 first.
+- Numbers (T4, group 32 / 64 / 128): 474 / 463 / 457 MB, perplexity 22.69 / 23.91 / 26.66 (fp16 18.90), 18.5 / 19.2 / 19.2 tok/s at 512 tokens (fp16 41.8). Laptop suite 24 passed, 1 failed (Week 4 TODO), 1 skipped.
+- Next: Week 4, continuous batching.
 
 ### 2026-12-30: int8 weights ([#2](https://github.com/sur4jsk/nukvah/issues/2))
 - Did: `Int8Linear` (one scale per output row, `max|row| / 127`) and `quantize_model`, which swaps every `nn.Linear` in the blocks. Commit `da1a395`.
