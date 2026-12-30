@@ -10,6 +10,7 @@ The model (RMSNorm, rotary embeddings, grouped-query attention, SwiGLU MLP, tied
 - Greedy generation; output matches Hugging Face `generate` token for token.
 - Preallocated KV cache and `F.scaled_dot_product_attention` backend; cached output matches uncached exactly.
 - Weight-only int8 quantization (per-channel, symmetric): 36% smaller, perplexity unchanged within 0.3%.
+- Weight-only INT4 quantization (group-wise, packed two per byte): 52-54% smaller, perplexity up 20-41% depending on group size.
 - Work in progress: everything beyond the above.
 
 ## Results
@@ -34,8 +35,11 @@ Same T4 setup, KV cache + SDPA. Perplexity on the first 40k tokens of the WikiTe
 |---|---|---|---|---|
 | fp16 | 988 MB | 41.8 tok/s | 1.03 GB | 18.90 |
 | int8, per-channel | 631 MB | 32.1 tok/s | 0.68 GB | 18.84 |
+| INT4, group 32 | 474 MB | 18.5 tok/s | 0.53 GB | 22.69 |
+| INT4, group 64 | 463 MB | 19.2 tok/s | 0.52 GB | 23.91 |
+| INT4, group 128 | 457 MB | 19.2 tok/s | 0.51 GB | 26.66 |
 
-Int8 saves memory but is 23% slower here: each step rebuilds the full fp16 weight before the matmul, which adds memory traffic and kernel launches. The embedding (272 MB, tied to the LM head) stays in fp16.
+Int8 keeps fp16 quality at 64% of the size. INT4 is smaller again but loses quality, least with small groups. Both decode slower than fp16 because each step rebuilds the full fp16 weight before the matmul; a fused kernel (a Week 5 option) would avoid that. The embedding (272 MB, tied to the LM head) stays in fp16. Full write-up: [Week 3](docs/week3.md).
 
 ## How I track progress
 
