@@ -16,6 +16,15 @@ Template:
 
 ---
 
+## Week 3: quantization
+
+### 2026-12-30: int8 weights ([#2](https://github.com/sur4jsk/nukvah/issues/2))
+- Did: `Int8Linear` (one scale per output row, `max|row| / 127`) and `quantize_model`, which swaps every `nn.Linear` in the blocks. Commit `da1a395`.
+- Broke: `load_dataset("wikitext")` fails on newer `huggingface_hub`, which needs `Salesforce/wikitext`. Fixed in `4267349`.
+- Learned: fewer bytes per weight doesn't mean faster decode. Dequantize-then-matmul reads the int8 weight, then writes and re-reads a full fp16 copy for every token, so int8 saves memory but costs speed until the two steps are fused into one kernel.
+- Numbers (T4, fp16 vs int8): 988 → 631 MB, perplexity 18.90 → 18.84 (no measurable loss), 41.8 → 32.1 tok/s at 512 tokens (23% slower).
+- Next: INT4, group-wise, two values per byte.
+
 ## Week 2: KV cache ([notes](docs/week2.md))
 
 ### Day 7: SDPA backend and the Week 2 benchmark

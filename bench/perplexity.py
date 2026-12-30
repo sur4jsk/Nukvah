@@ -36,7 +36,7 @@ def main():
     from datasets import load_dataset
 
     model, tok = load_models(a.model, a.impl, DTYPES[a.dtype], a.device, a.quant, a.group_size)
-    text = "\n\n".join(load_dataset("wikitext", "wikitext-2-raw-v1", split="test")["text"])
+    text = "\n\n".join(load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")["text"])
     ids = tok(text, return_tensors="pt").input_ids[0][: a.max_tokens]
 
     nll, count = 0.0, 0

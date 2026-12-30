@@ -9,6 +9,7 @@ The model (RMSNorm, rotary embeddings, grouped-query attention, SwiGLU MLP, tied
 - Full Qwen2 forward pass; logits match Hugging Face on the real 0.5B checkpoint (atol 2e-3, fp32).
 - Greedy generation; output matches Hugging Face `generate` token for token.
 - Preallocated KV cache and `F.scaled_dot_product_attention` backend; cached output matches uncached exactly.
+- Weight-only int8 quantization (per-channel, symmetric): 36% smaller, perplexity unchanged within 0.3%.
 - Work in progress: everything beyond the above.
 
 ## Results
@@ -24,6 +25,17 @@ Kaggle Tesla T4, fp16, 47-token prompt, greedy decoding.
 Without a cache every step recomputes the whole sequence, so throughput falls as the output grows. Both implementations are well below the T4's memory-bandwidth limit for this model (~300 tok/s), which indicates per-token Python and kernel-launch overhead dominates at this size.
 
 With the KV cache, throughput stays flat out to 2048 new tokens (42.1 tok/s, 1.36x HF). Full write-ups: [Week 1](docs/week1.md), [Week 2](docs/week2.md).
+
+### Quantization
+
+Same T4 setup, KV cache + SDPA. Perplexity on the first 40k tokens of the WikiText-2 test split, 512-token windows (lower is better).
+
+| Weights | Model size | Decode, 512 new tokens | Peak memory | Perplexity |
+|---|---|---|---|---|
+| fp16 | 988 MB | 41.8 tok/s | 1.03 GB | 18.90 |
+| int8, per-channel | 631 MB | 32.1 tok/s | 0.68 GB | 18.84 |
+
+Int8 saves memory but is 23% slower here: each step rebuilds the full fp16 weight before the matmul, which adds memory traffic and kernel launches. The embedding (272 MB, tied to the LM head) stays in fp16.
 
 ## How I track progress
 
