@@ -107,6 +107,11 @@ class SlotCache:
 
     def __init__(self, model, num_slots: int, max_seq_len: int):
         self._full = KVCache.for_model(model, batch_size=num_slots, max_seq_len=max_seq_len)
+        # KVCache starts as torch.empty, i.e. leftover memory that may hold NaN. That is safe
+        # there because it only reads columns it has written. Here a short slot next to a
+        # long one is read past its end, and the mask can't help: 0 * NaN is still NaN.
+        for buf in self._full.k + self._full.v:
+            buf.zero_()
         self.max_seq_len = max_seq_len
         self.lengths = [0] * num_slots
         self.device = self._full.k[0].device

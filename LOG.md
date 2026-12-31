@@ -21,7 +21,8 @@ Template:
 ### 2026-12-31: scheduler ([#9](https://github.com/sur4jsk/nukvah/issues/9))
 - Did: `SlotCache` (one length per slot) and `Scheduler` (admit, decode once, retire).
 - Learned: the prefill already gives the first token, so "is it finished?" has to be checked there too, not only after decode.
-- Numbers: 7 mixed-length requests through 3 slots give the same tokens as running each alone. Suite 38 passed, 3 skipped (real model, for Kaggle).
+- Broke: 2 of 64 requests came out wrong at batch 32. The slot cache started as `torch.empty`, and leftover NaN gets through the attention mask. Fixed by zeroing it.
+- Numbers: 7 mixed-length requests through 3 slots give the same tokens as running each alone. Suite 39 passed, 3 skipped (real model, for Kaggle).
 - Next: static vs continuous benchmark ([#10](https://github.com/sur4jsk/nukvah/issues/10)).
 
 ### 2026-12-30: batched decode ([#8](https://github.com/sur4jsk/nukvah/issues/8))
