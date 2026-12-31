@@ -18,6 +18,12 @@ Template:
 
 ## Week 4: continuous batching ([notes](docs/week4.md))
 
+### 2026-12-31: static vs continuous benchmark ([#10](https://github.com/sur4jsk/nukvah/issues/10))
+- Did: `bench/bench_batching.py` (64 mixed requests, batch sizes 1 to 32) and its plot. The benchmark check also exposed the NaN bug below, fixed in [#27](https://github.com/sur4jsk/nukvah/pull/27).
+- Learned: a decode step costs about 30 ms for 1 row or 32, so batching is nearly free here. Continuous wins by filling seats, and loses that edge when the queue is short and prompts are prefilled one by one.
+- Numbers (T4, fp16, static / continuous): batch 8 138.1 / **209.0 tok/s** (1.51x), batch 32 **497.6** / 476.9 tok/s. Mean latency at batch 32 is 6.0 / 4.2 s, peak memory 2.45 / 1.24 GB.
+- Next: Week 5, speculative decoding or a Triton kernel.
+
 ### 2026-12-31: scheduler ([#9](https://github.com/sur4jsk/nukvah/issues/9))
 - Did: `SlotCache` (one length per slot) and `Scheduler` (admit, decode once, retire).
 - Learned: the prefill already gives the first token, so "is it finished?" has to be checked there too, not only after decode.
