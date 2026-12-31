@@ -88,3 +88,73 @@ class KVCache:
     def reset(self) -> None:
         """Forget everything (reuse the buffers for a new prompt)."""
         self._pos = 0  # old data stays in the buffers but is never read past seq_len
+
+
+class SlotCache:
+    """KV storage for continuous batching: N slots, each filled to its own length.  (Week 4)
+
+    Storage is the same as KVCache, [N, Hkv, Smax, Dh] per layer, but KVCache has one
+    bookmark for the whole batch and this has one per row:
+
+        slot 0   a b c d e . . .     lengths[0] = 5
+        slot 1   f g . . . . . .     lengths[1] = 2   <- next token goes in column 2
+
+    Two ways to use it with Model.forward:
+      * prefill one slot:   model(prompt, kv_cache=cache.start_slot(i, T0))
+      * decode every slot:  model(tokens, positions, kv_cache=cache, attn_mask=mask)
+        with (positions, mask) from decode_inputs(), then grow(i) for the slots in use.
+    """
+
+    def __init__(self, model, num_slots: int, max_seq_len: int):
+        self._full = KVCache.for_model(model, batch_size=num_slots, max_seq_len=max_seq_len)
+        self.max_seq_len = max_seq_len
+        self.lengths = [0] * num_slots
+        self.device = self._full.k[0].device
+        self._rows = torch.arange(num_slots, device=self.device)   # [N]
+        self._cols = self._rows * 0                                # [N], set by decode_inputs
+
+    def start_slot(self, slot: int, prompt_len: int) -> KVCache:
+        """Hand slot `slot` to a new request. Returns an empty one-row KVCache that shares
+        this slot's memory, so a normal prefill writes straight into it."""
+        if prompt_len > self.max_seq_len:
+            raise ValueError(f"prompt of {prompt_len} tokens > max_seq_len {self.max_seq_len}")
+        view = KVCache.__new__(KVCache)
+        view.k = [k[slot : slot + 1] for k in self._full.k]        # [1, Hkv, Smax, Dh] views
+        view.v = [v[slot : slot + 1] for v in self._full.v]
+        view.max_seq_len = self.max_seq_len
+        view._pos = 0            # the previous owner's k/v get overwritten or masked out
+        self.lengths[slot] = prompt_len
+        return view
+
+    def decode_inputs(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Positions [N, 1] and mask [N, 1, 1, S] for decoding one token in every slot,
+        where S = longest slot + 1. Row i may see columns 0..lengths[i]."""
+        self._cols = torch.tensor(self.lengths, device=self.device)        # [N]
+        S = max(self.lengths) + 1
+        mask = torch.arange(S, device=self.device) <= self._cols[:, None]  # [N, S]
+        return self._cols[:, None], mask[:, None, None, :]
+
+    @property
+    def seq_len(self) -> int:
+        return max(self.lengths)
+
+    def update(self, layer_idx: int, k: torch.Tensor, v: torch.Tensor):
+        """Write k/v [N, Hkv, 1, Dh] at each row's own column, return the first S columns."""
+        if self.seq_len + 1 > self.max_seq_len:
+            raise ValueError(f"a slot is full ({self.max_seq_len} tokens)")
+        K, V, S = self._full.k[layer_idx], self._full.v[layer_idx], self.seq_len + 1
+        K[self._rows, :, self._cols] = k[:, :, 0]                  # [N, Hkv, Dh]
+        V[self._rows, :, self._cols] = v[:, :, 0]
+        return K[:, :, :S], V[:, :, :S]                            # [N, Hkv, S, Dh]
+
+    def advance(self, T: int) -> None:
+        """Called by Model.forward. Does nothing: only slots in use may move (see grow)."""
+
+    def grow(self, slot: int) -> None:
+        """Count the token just written to this slot. Unused slots are never grown, so
+        whatever was written there is simply overwritten next time."""
+        self.lengths[slot] += 1
+
+    def free(self, slot: int) -> None:
+        """The request in this slot is finished. No memory needs clearing."""
+        self.lengths[slot] = 0
