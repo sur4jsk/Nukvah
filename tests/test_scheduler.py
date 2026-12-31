@@ -56,6 +56,21 @@ def test_helpers_slots_do_not_disturb_each_other(tiny_model):
         assert r.output_ids[: r.max_new_tokens] == want[r.request_id]
 
 
+def test_helpers_unwritten_cache_columns_are_harmless(tiny_model, monkeypatch):
+    """torch.empty returns whatever was in memory, which can be NaN. A short slot next to a
+    long one exposes columns nobody wrote, and masking can't hide NaN (0 * NaN is NaN)."""
+    real_empty = torch.empty
+    monkeypatch.setattr(torch, "empty", lambda *a, **k: real_empty(*a, **k).fill_(float("nan")))
+    requests = make_requests([(20, 6), (3, 6)])
+    sched = Scheduler(tiny_model, max_batch_size=3, max_seq_len=64)
+    monkeypatch.undo()
+    for r in requests:
+        sched.add_request(r)
+    run(sched)
+    for r in requests:
+        assert r.output_ids == alone(tiny_model, r), f"request {r.request_id} differs"
+
+
 def test_helpers_reject_requests_that_cannot_fit(tiny_model):
     sched = Scheduler(tiny_model, max_batch_size=1, max_seq_len=10)
     sched.add_request(Request(0, [1] * 6, max_new_tokens=5))  # exactly fits

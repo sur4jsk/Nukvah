@@ -103,6 +103,7 @@ Prefill and decode are separate forward passes here, which is the simplest corre
 |---|---|---|
 | A padding query with nothing to look at | Softmax over a row of all `-inf` is NaN, and `0 × NaN` is NaN, so it reaches real tokens in the next layer even though they mask it (seen with the manual backend) | Let every query see itself. The padding result is garbage but finite, and nobody reads it |
 | Assuming wrong positions would show up in tests | RoPE hides a constant shift, so the logits still match | Remove a safeguard and measure before claiming it matters |
+| Starting the slot cache with `torch.empty` | Leftover memory can be NaN. A short slot beside a long one is read past its end, and the mask turns that into `0 × NaN = NaN`, so argmax returns token 0. It showed up only sometimes, in 2 of 64 requests at batch 32 | Zero the storage. A mask hides numbers, not NaN |
 | Dropping the token from the prefill | The request loses its first token and `_decode` has nothing to feed | The prefill's last logits are the first new token |
 | Checking "finished?" only after decode | A 1-token request gets 2 tokens | Check after every token, wherever it came from |
 | Refilling only when all slots are empty | It is static batching again | Refill at the start of every step |
