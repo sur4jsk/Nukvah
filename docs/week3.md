@@ -77,14 +77,6 @@ These are counted from the code, not profiled; `torch.profiler` in Week 5 can sp
 
 - Quantization is a memory win first. It becomes a speed win only when the kernel reads the small format directly; dequantizing to fp16 before the matmul made int8 23% slower and INT4 more than 50% slower than fp16.
 
-## Interview Q&A
-
-- **Why per-channel scales instead of one per matrix?** Rows have different ranges. One scale lets the largest row set the step size for all of them.
-- **Why does INT4 need groups when int8 doesn't?** Int8 has 255 levels, so a row's outlier still leaves fine steps. INT4 has about 15, so an outlier wipes out its neighbours; small groups limit how many it affects.
-- **Why is the int8 model not half the size?** The tied embedding / LM head stays fp16 and is 272 MB of the 988 MB.
-- **Why measure perplexity instead of parity?** Quantization changes the outputs on purpose. Perplexity measures how well the model still predicts real text.
-- **What are outlier features (LLM.int8())?** A few *activation* dimensions with very large magnitudes in bigger models. They break int8 matmuls that quantize activations too, so LLM.int8() keeps them in fp16. Weight-only quantization leaves activations alone.
-
 ## How real systems do it
 
 - **llama.cpp:** `Q8_0` and `Q4_0` use blocks of 32 weights with one scale each, close to g = 32 here. Its kernels work on the packed blocks directly. The `Q4_K` formats use nested blocks and a better scale search.

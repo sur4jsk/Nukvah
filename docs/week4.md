@@ -147,19 +147,6 @@ A longer queue should bring the lead back, because the slots would stay full for
 
 - Batching is nearly free until the GPU is busy: a decode step took about 30 ms for 1 request or 32. Continuous batching then wins by keeping slots full, up to 1.51x over static, and that lead disappears when the queue runs dry and prompts are prefilled one at a time.
 
-## Interview Q&A
-
-- **When does continuous batching not help?** When outputs have similar lengths, or when the queue is short compared with the batch size. In my run, 64 requests at batch 32 were 4% slower than static on throughput, but still 1.43x better on mean latency.
-
-- **Why does batching raise throughput?** Decode is limited by per-step costs (reading weights, launching kernels) that don't grow with the batch. Sharing one step among B requests spreads them out.
-- **What does the scheduler do in one step?** Fills free slots from the queue (prefill), decodes one token for all running requests, and removes the finished ones.
-- **Static vs continuous batching?** Static waits for the longest request before starting new ones. Continuous refills a slot as soon as its request finishes.
-- **What happens to the KV cache when a request finishes?** Nothing is cleared. The slot's length is reset and the next request overwrites it.
-- **What is the weakness of this design?** Every slot reserves `max_seq_len` columns even for short requests. PagedAttention fixes that with small blocks.
-- **Why pad on the left for generation?** Every row's next-token logits and next cache column line up.
-- **How do you know batching didn't change the output?** Each row's logits are compared with running that prompt alone, within 1e-4, and the greedy tokens must be equal.
-- **Could batched output still differ on a GPU in fp16?** Yes. Different batch shapes can use different kernels and round differently, which can flip a near-tie argmax. So the real-model check runs in fp32.
-
 ## How real systems do it
 
 - **HF Transformers:** same approach, with `padding_side="left"` and a `[B, S]` `attention_mask`.
