@@ -43,6 +43,23 @@ Same T4 setup, KV cache + SDPA. Perplexity on the first 40k tokens of the WikiTe
 
 Int8 keeps fp16 quality at 64% of the size. INT4 is smaller again but loses quality, least with small groups. Both decode slower than fp16 because each step rebuilds the full fp16 weight before the matmul; a fused kernel (a Week 5 option) would avoid that. The embedding (272 MB, tied to the LM head) stays in fp16. Full write-up: [Week 3](docs/week3.md).
 
+### Batching
+
+Same T4, fp16. 64 requests with 16–128 token prompts and 8–128 new tokens each, all queued at the start.
+
+| Batch size | Static batching | Continuous batching | Mean latency (static / continuous) |
+|---|---|---|---|
+| 1 | 34.2 tok/s | 33.5 tok/s | 60.9 / 62.2 s |
+| 2 | 52.7 tok/s | 64.9 tok/s | 39.5 / 31.6 s |
+| 4 | 82.1 tok/s | 118.4 tok/s | 26.2 / 16.9 s |
+| 8 | 138.1 tok/s | 209.0 tok/s | 16.3 / 9.4 s |
+| 16 | 261.9 tok/s | 342.8 tok/s | 9.6 / 5.8 s |
+| 32 | 497.6 tok/s | 476.9 tok/s | 6.0 / 4.2 s |
+
+![Throughput and mean latency against batch size](docs/img/w4-batching-t4.png)
+
+Continuous batching refills a slot as soon as its request finishes, which gives up to 1.51x the throughput of static batching. At batch size 32, 64 requests are only two rounds, so there is little left to refill, and prefilling prompts one at a time costs more than it saves. Full write-up: [Week 4](docs/week4.md).
+
 ## How I track progress
 
 - **Tasks:** each step of the plan is a [GitHub issue](https://github.com/sur4jsk/nukvah/issues), grouped into one [milestone](https://github.com/sur4jsk/nukvah/milestones) per week. Commits close them with `Closes #N`.
@@ -57,6 +74,8 @@ nukvah/
   config.py     model hyperparameters
   model.py      Qwen2 transformer
   generate.py   generation loops
+  kv_cache.py   KV cache, and per-slot cache for the scheduler
+  scheduler.py  continuous batching
 tests/          parity tests against Hugging Face (tiny random model; real model opt-in)
 bench/          throughput and perplexity benchmarks
 results/        bench.jsonl, one row per benchmark run

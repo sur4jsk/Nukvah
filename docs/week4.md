@@ -1,7 +1,7 @@
 # Week 4: continuous batching
 
 **Goal:** serve many requests at once without changing anyone's output.
-**Status:** batched decode (stage 1) and the `Scheduler` (stage 2) are done. Next: the static vs continuous benchmark (stage 3).
+**Status:** done. On the T4, **continuous batching serves up to 1.51x more tokens per second than static batching (batch 8), and requests come back sooner at every batch size from 2 up**. At batch 32 static is 4% faster on throughput. Batching itself took Nukvah from 34 to about 480–500 tok/s.
 
 Shapes: `B` rows (requests), `T` tokens in this call, `S` columns attended to (cached + new), `H` heads, `V` vocab.
 
@@ -97,6 +97,40 @@ In a decode step row `i` writes its k/v at column `lengths[i]` and may look at c
 
 Prefill and decode are separate forward passes here, which is the simplest correct choice. The cost is that running requests wait while a new prompt is processed. vLLM and others reduce that by cutting long prompts into chunks and mixing them with decode tokens (chunked prefill).
 
+## Benchmark: Kaggle T4, fp16, 64 requests
+
+`python bench/bench_batching.py`: 64 requests all waiting at time 0, prompts of 16–128 tokens, outputs of 8–128 tokens, 3,986 new tokens in total. One run per setting.
+
+![Throughput and mean latency against batch size](img/w4-batching-t4.png)
+
+| Batch | Static tok/s | Continuous tok/s | Speedup | Useful seats (static / cont.) | Mean latency (static / cont.) | Peak memory (static / cont.) |
+|---|---|---|---|---|---|---|
+| 1 | 34.2 | 33.5 | 0.98x | 100% / 100% | 60.9 / 62.2 s | 1.05 / 1.05 GB |
+| 2 | 52.7 | 64.9 | 1.23x | 76% / 98% | 39.5 / 31.6 s | 1.10 / 1.06 GB |
+| 4 | 82.1 | 118.4 | 1.44x | 61% / 93% | 26.2 / 16.9 s | 1.19 / 1.07 GB |
+| 8 | 138.1 | 209.0 | **1.51x** | 51% / 86% | 16.3 / 9.4 s | 1.37 / 1.10 GB |
+| 16 | 261.9 | 342.8 | 1.31x | 49% / 76% | 9.6 / 5.8 s | 1.73 / 1.14 GB |
+| 32 | **497.6** | 476.9 | 0.96x | 49% / 58% | 6.0 / 4.2 s | 2.45 / 1.24 GB |
+
+- **Useful seats:** share of row-steps that produced a token somebody asked for.
+- **Mean latency:** time from the start until a request is returned. A static batch returns everything when its longest request is done.
+
+### How to read it
+
+**1. A step costs about 30 ms at any batch size.** Dividing time by steps gives 29.9 ms for one row and 31.2 ms for 32 (continuous, prefill excluded). 32 times the work for 4% more time means the GPU still has room, so throughput grows almost for free. It fits the Week 2 finding that per-step overhead, not compute, sets the speed.
+
+**2. Continuous wins by filling seats.** At batch 8 it needs 571 decode steps where static needs 981 passes.
+
+**3. At batch 32 the win disappears**, for two reasons:
+- *Few steps left to save.* 64 requests are only two rounds of 32. Once the queue is empty, freed slots stay empty, so useful seats fall to 58%. Continuous takes 212 decode steps against 254 passes, a saving of about 1.3 s.
+- *Prefill one at a time.* Continuous runs 64 separate prefills, 1.75 s in total. Static does the same prompts in 2 batched prefills, already counted in its 254 passes.
+
+A longer queue should bring the lead back, because the slots would stay full for longer. That has not been measured. Batching the prefills would cut the other cost.
+
+**4. Memory.** Static peaks higher because it prefills all rows at once, and the model returns logits for every prompt position: `[32, 128, 151936]` in fp16 is 1.24 GB, which matches the gap at batch 32 (1.22 GB). Only the last position is needed, so computing just that one is an easy future saving.
+
+**5. Batch 1 is slower than `generate_cached`** (34 against 42 tok/s in Weeks 2 and 3). The batched path always builds and passes a mask, which `generate_cached` skips. That is the likely cause, but it was not profiled.
+
 ## Traps and what they taught
 
 | Trap | What goes wrong | Lesson |
@@ -109,7 +143,13 @@ Prefill and decode are separate forward passes here, which is the simplest corre
 | Refilling only when all slots are empty | It is static batching again | Refill at the start of every step |
 | `is_causal=True` with padding | It knows nothing about padding | Pass one mask that holds both rules |
 
+## What I learned
+
+- Batching is nearly free until the GPU is busy: a decode step took about 30 ms for 1 request or 32. Continuous batching then wins by keeping slots full, up to 1.51x over static, and that lead disappears when the queue runs dry and prompts are prefilled one at a time.
+
 ## Interview Q&A
+
+- **When does continuous batching not help?** When outputs have similar lengths, or when the queue is short compared with the batch size. In my run, 64 requests at batch 32 were 4% slower than static on throughput, but still 1.43x better on mean latency.
 
 - **Why does batching raise throughput?** Decode is limited by per-step costs (reading weights, launching kernels) that don't grow with the batch. Sharing one step among B requests spreads them out.
 - **What does the scheduler do in one step?** Fills free slots from the queue (prefill), decodes one token for all running requests, and removes the finished ones.
