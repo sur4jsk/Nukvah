@@ -15,11 +15,13 @@ Model.forward), and only then build the Scheduler on top of it.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
 
 import torch
 
+from .kv_cache import SlotCache
 from .model import Model
 
 
@@ -43,29 +45,72 @@ class Scheduler:
     """
 
     def __init__(self, model: Model, max_batch_size: int = 8, max_seq_len: int = 1024):
-        # TODO: queues for waiting / running requests, and your KV storage
-        raise NotImplementedError("TODO: Scheduler.__init__")
+        self.model = model
+        self.cache = SlotCache(model, max_batch_size, max_seq_len)
+        self.waiting: deque[Request] = deque()                         # first come, first served
+        self.running: list[Optional[Request]] = [None] * max_batch_size  # slot -> request
 
+    # ------------------------------------------------------------- queue (plumbing)
     def add_request(self, request: Request) -> None:
         """Queue a request. It starts running at the next step() with a free slot."""
-        # TODO
-        raise NotImplementedError("TODO: Scheduler.add_request")
+        if not request.prompt_ids or request.max_new_tokens < 1:
+            raise ValueError("a request needs a non-empty prompt and max_new_tokens >= 1")
+        # The last generated token is never fed back, so it needs no cache column.
+        need = len(request.prompt_ids) + request.max_new_tokens - 1
+        if need > self.cache.max_seq_len:
+            raise ValueError(f"request needs {need} cache columns, slots have {self.cache.max_seq_len}")
+        self.waiting.append(request)
 
+    def has_work(self) -> bool:
+        return bool(self.waiting) or any(r is not None for r in self.running)
+
+    # ---------------------------------------------------- model calls (plumbing)
+    @torch.no_grad()
+    def _prefill(self, slot: int, request: Request) -> int:
+        """Run the whole prompt in `slot` and return the request's first new token.
+
+        Does not touch request.output_ids, self.running or self.waiting.
+        """
+        ids = torch.tensor([request.prompt_ids], device=self.cache.device)       # [1, T0]
+        logits = self.model(ids, kv_cache=self.cache.start_slot(slot, ids.shape[1]))
+        return int(logits[0, -1].argmax())                                       # [1, T0, V]
+
+    @torch.no_grad()
+    def _decode(self) -> dict[int, int]:
+        """One forward pass for all running requests. Returns {slot: next token}.
+
+        Feeds each running request's output_ids[-1], so that list must be up to date.
+        Needs at least one running request. Does not touch output_ids, running or waiting.
+        """
+        slots = [i for i, r in enumerate(self.running) if r is not None]
+        if not slots:
+            raise RuntimeError("_decode() was called with no running requests")
+        tokens = torch.zeros(len(self.running), 1, dtype=torch.long, device=self.cache.device)
+        for i in slots:
+            tokens[i, 0] = self.running[i].output_ids[-1]                        # [N, 1]
+        positions, mask = self.cache.decode_inputs()                  # [N, 1], [N, 1, 1, S]
+        logits = self.model(tokens, positions, kv_cache=self.cache, attn_mask=mask)  # [N, 1, V]
+        best = logits[:, -1].argmax(dim=-1).tolist()                             # N ints
+        for i in slots:
+            self.cache.grow(i)
+        return {i: best[i] for i in slots}
+
+    # ------------------------------------------------------------------ yours
     def step(self) -> list[Request]:
         """Run one scheduling iteration. Returns the requests that finished this step.
 
-        Guiding questions:
-          * A newly admitted request needs a prefill of its whole prompt, while the
-            running ones need one decode token each. Do you do them in the same
-            forward call or separately? (Simplest correct answer first.)
-          * When a request in slot i finishes, what happens to its rows in the cache?
-        """
-        # TODO
-        raise NotImplementedError("TODO: Scheduler.step")
+        You have: self.waiting (deque), self.running (list, None = free slot),
+        self._prefill(slot, request), self._decode(), self.cache.free(slot).
 
-    def has_work(self) -> bool:
-        # TODO
-        raise NotImplementedError("TODO: Scheduler.has_work")
+        Guiding questions:
+          * Which slots are free, and which waiting request goes first?
+          * _prefill already gives you a token. Where does it go?
+          * Can a request be finished before it ever reaches _decode()?
+          * What are the two reasons a request finishes?
+          * When a request in slot i finishes, what has to change so slot i is reusable?
+        """
+        # TODO (Suraj): admit -> decode once -> retire
+        raise NotImplementedError("TODO: Scheduler.step")
 
     def run_until_done(self) -> list[Request]:
         """Drive step() until all requests are finished (plumbing)."""

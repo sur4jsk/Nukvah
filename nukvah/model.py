@@ -235,7 +235,9 @@ class Model(nn.Module):
             each row instead counts only its own real tokens.
         kv_cache: optional KVCache, filled in place and advanced by T.
         attn_mask: optional bool [B, S + T], True = real token, False = padding. Covers
-            cached and new columns. None means no row has padding.
+            cached and new columns. None means no row has padding. A 4-D bool mask
+            [B, 1, T, S] is used as it is, and then `positions` is required (SlotCache
+            does this, because its rows are filled to different columns).
 
     Returns:
         Logits [B, T, V].
@@ -258,7 +260,11 @@ class Model(nn.Module):
         B, T = input_ids.shape
         S = kv_cache.seq_len if kv_cache is not None else 0
         mask = None
-        if attn_mask is not None:
+        if attn_mask is not None and attn_mask.dim() == 4:
+            if positions is None:
+                raise ValueError("a 4-D attn_mask needs explicit positions")
+            mask = attn_mask
+        elif attn_mask is not None:
             if attn_mask.shape != (B, S + T):
                 raise ValueError(f"attn_mask is {tuple(attn_mask.shape)}, expected {(B, S + T)}")
             attn_mask = attn_mask.bool()
