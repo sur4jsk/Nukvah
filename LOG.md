@@ -16,6 +16,14 @@ Template:
 
 ---
 
+## Week 4: continuous batching ([notes](docs/week4.md))
+
+### 2026-12-30: batched decode ([#8](https://github.com/sur4jsk/nukvah/issues/8))
+- Did: `build_attn_mask` (causal + padding, `[B, 1, T, S]`), per-row positions, and `generate_batch` with left padding. Tests in `tests/test_batching.py`.
+- Learned: the mask is what keeps rows correct (logit error 4.4 without it). Column positions turned out harmless, because RoPE only sees distances. A fully masked padding row gives NaN in the manual softmax.
+- Numbers: each row matches running alone within 1e-4, same greedy tokens. Suite 31 passed, 1 failed (scheduler TODO), 2 skipped (real model, for Kaggle).
+- Next: the `Scheduler` ([#9](https://github.com/sur4jsk/nukvah/issues/9)).
+
 ## Week 3: quantization ([notes](docs/week3.md))
 
 ### 2026-12-30: INT4 and the Week 3 benchmark ([#4](https://github.com/sur4jsk/nukvah/issues/4), [#5](https://github.com/sur4jsk/nukvah/issues/5))

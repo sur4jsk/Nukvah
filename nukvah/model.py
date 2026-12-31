@@ -84,6 +84,28 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     return x * cos + rotated * sin
 
 
+def build_attn_mask(real: torch.Tensor, T: int) -> torch.Tensor:
+    """Combine the causal rule with "never look at padding" for a batch of T new tokens.
+
+    Args:
+        real: bool [B, S], True where a column holds a real token, False for padding.
+            Covers the cached columns and the T new ones.
+        T: number of query tokens in this call (the last T of the S columns).
+
+    Returns:
+        bool [B, 1, T, S], True = query may attend to key. The 1 broadcasts over heads.
+    """
+    S = real.shape[1]
+    ones = torch.ones(T, S, dtype=torch.bool, device=real.device)
+    causal = ones.tril(diagonal=S - T)                      # [T, S]
+    itself = causal & ones.triu(diagonal=S - T)             # [T, S] query i -> column S-T+i
+    # A padding query has no real token to its left. Softmax over a row of all -inf is
+    # NaN, and NaN * 0 is still NaN, so it would spread to real tokens in the next
+    # layer. Letting every query see itself keeps padding finite; nobody reads it.
+    allowed = (causal & real[:, None, :]) | itself          # [B, T, S]
+    return allowed[:, None]                                 # [B, 1, T, S]
+
+
 class MLP(nn.Module):
     """SwiGLU feed-forward network (Shazeer, 2020). Shape: [B, T, D] -> [B, T, D]."""
 
@@ -108,7 +130,8 @@ class Attention(nn.Module):
         kv_cache: optional KVCache; this call's k/v are appended and attention
             runs over all S cached positions.
         layer_idx: which layer's slot in the cache to use.
-        attn_mask: reserved (Week 4); not yet supported.
+        attn_mask: optional bool [B, 1, T, S] from `build_attn_mask`, True = may attend.
+            It must already include causality. None means plain causal attention.
 
     Returns:
         [B, T, D].
@@ -135,8 +158,6 @@ class Attention(nn.Module):
         layer_idx: int = 0,
         attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        if attn_mask is not None:
-            raise NotImplementedError("attn_mask is not supported yet")
         B, T, _ = x.shape
         H, Hkv, Dh = self.num_heads, self.num_kv_heads, self.head_dim
 
@@ -157,7 +178,9 @@ class Attention(nn.Module):
         S = k.shape[2]
 
         if ATTN_IMPL == "sdpa":
-            if T == S:    # prefill / no cache: plain causal triangle
+            if attn_mask is not None:  # padded batch: causal + padding, built once in Model
+                out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+            elif T == S:  # prefill / no cache: plain causal triangle
                 out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
             elif T == 1:  # decode: the single new token sees every key, no mask
                 out = F.scaled_dot_product_attention(q, k, v)
@@ -166,9 +189,11 @@ class Attention(nn.Module):
                 out = F.scaled_dot_product_attention(q, k, v, attn_mask=causal)
         else:
             scores = (q @ k.transpose(-2, -1)) / (Dh ** 0.5)      # [B, H, T, S]
-            # Query i is at absolute position S - T + i.
-            causal = torch.ones(T, S, dtype=torch.bool, device=x.device).tril(diagonal=S - T)
-            scores = scores.masked_fill(~causal, float("-inf"))
+            allowed = attn_mask
+            if allowed is None:
+                # Query i is at absolute position S - T + i.
+                allowed = torch.ones(T, S, dtype=torch.bool, device=x.device).tril(diagonal=S - T)
+            scores = scores.masked_fill(~allowed, float("-inf"))
             probs = torch.softmax(scores.float(), dim=-1).to(q.dtype)  # [B, H, T, S]
             out = probs @ v                                        # [B, H, T, Dh]
         out = out.transpose(1, 2).reshape(B, T, H * Dh)           # [B, T, H*Dh]
@@ -206,9 +231,11 @@ class Model(nn.Module):
     Args (forward):
         input_ids: [B, T] token ids.
         positions: [B, T] token positions. Defaults to S..S+T-1, where S is the
-            number of tokens already in kv_cache (0 without a cache).
+            number of tokens already in kv_cache (0 without a cache). With attn_mask,
+            each row instead counts only its own real tokens.
         kv_cache: optional KVCache, filled in place and advanced by T.
-        attn_mask: reserved (Week 4); not yet supported.
+        attn_mask: optional bool [B, S + T], True = real token, False = padding. Covers
+            cached and new columns. None means no row has padding.
 
     Returns:
         Logits [B, T, V].
@@ -229,8 +256,17 @@ class Model(nn.Module):
         attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         B, T = input_ids.shape
-        if positions is None:
-            S = kv_cache.seq_len if kv_cache is not None else 0
+        S = kv_cache.seq_len if kv_cache is not None else 0
+        mask = None
+        if attn_mask is not None:
+            if attn_mask.shape != (B, S + T):
+                raise ValueError(f"attn_mask is {tuple(attn_mask.shape)}, expected {(B, S + T)}")
+            attn_mask = attn_mask.bool()
+            mask = build_attn_mask(attn_mask, T)                   # [B, 1, T, S + T]
+            if positions is None:
+                # Count real tokens so far, minus 1: [0,0,1,1,1] -> [.,.,0,1,2].
+                positions = (attn_mask.cumsum(dim=1) - 1).clamp(min=0)[:, -T:]  # [B, T]
+        elif positions is None:
             positions = torch.arange(S, S + T, device=input_ids.device).expand(B, T)
 
         x = self.embed_tokens(input_ids)                           # [B, T, D]
@@ -238,7 +274,7 @@ class Model(nn.Module):
             positions, self.config.head_dim, self.config.rope_theta, dtype=x.dtype
         )                                                          # [B, T, Dh]
         for i, layer in enumerate(self.layers):
-            x = layer(x, cos, sin, kv_cache, i, attn_mask)
+            x = layer(x, cos, sin, kv_cache, i, mask)
         if kv_cache is not None:
             kv_cache.advance(T)  # once per forward pass, after every layer has written
         x = self.norm(x)
