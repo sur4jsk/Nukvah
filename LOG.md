@@ -18,6 +18,12 @@ Template:
 
 ## Week 4: continuous batching ([notes](docs/week4.md))
 
+### 2026-12-31: scheduler ([#9](https://github.com/sur4jsk/nukvah/issues/9))
+- Did: `SlotCache` (one length per slot) and `Scheduler` (admit, decode once, retire).
+- Learned: the prefill already gives the first token, so "is it finished?" has to be checked there too, not only after decode.
+- Numbers: 7 mixed-length requests through 3 slots give the same tokens as running each alone. Suite 38 passed, 3 skipped (real model, for Kaggle).
+- Next: static vs continuous benchmark ([#10](https://github.com/sur4jsk/nukvah/issues/10)).
+
 ### 2026-12-30: batched decode ([#8](https://github.com/sur4jsk/nukvah/issues/8))
 - Did: `build_attn_mask` (causal + padding, `[B, 1, T, S]`), per-row positions, and `generate_batch` with left padding. Tests in `tests/test_batching.py`.
 - Learned: the mask is what keeps rows correct (logit error 4.4 without it). Column positions turned out harmless, because RoPE only sees distances. A fully masked padding row gives NaN in the manual softmax.

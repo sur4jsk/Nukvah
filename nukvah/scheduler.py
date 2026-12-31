@@ -95,22 +95,46 @@ class Scheduler:
             self.cache.grow(i)
         return {i: best[i] for i in slots}
 
-    # ------------------------------------------------------------------ yours
+    # ---------------------------------------------------------------- scheduling
+    def _add_token(self, slot: int, token: int) -> bool:
+        """Give `token` to the request in `slot`. If that finishes it, free the slot.
+        Returns True if the request finished."""
+        request = self.running[slot]
+        request.output_ids.append(token)
+        hit_limit = len(request.output_ids) >= request.max_new_tokens
+        hit_eos = token == request.eos_token_id
+        if hit_limit or hit_eos:
+            request.done = True
+            self.running[slot] = None
+            self.cache.free(slot)
+        return request.done
+
     def step(self) -> list[Request]:
-        """Run one scheduling iteration. Returns the requests that finished this step.
+        """Run one scheduling iteration: admit, decode once, retire.
 
-        You have: self.waiting (deque), self.running (list, None = free slot),
-        self._prefill(slot, request), self._decode(), self.cache.free(slot).
-
-        Guiding questions:
-          * Which slots are free, and which waiting request goes first?
-          * _prefill already gives you a token. Where does it go?
-          * Can a request be finished before it ever reaches _decode()?
-          * What are the two reasons a request finishes?
-          * When a request in slot i finishes, what has to change so slot i is reusable?
+        Returns the requests that finished during this step.
         """
-        # TODO (Suraj): admit -> decode once -> retire
-        raise NotImplementedError("TODO: Scheduler.step")
+        finished: list[Request] = []
+
+        # 1. Admit: fill every free slot from the front of the queue.
+        for slot in range(len(self.running)):
+            # `while`, not `if`: a request that wants 1 token is finished by its prefill,
+            # so the slot is free again and the next request can have it right away.
+            while self.running[slot] is None and self.waiting:
+                request = self.waiting.popleft()
+                self.running[slot] = request
+                if self._add_token(slot, self._prefill(slot, request)):
+                    finished.append(request)
+
+        # 2. Decode: one forward pass gives every running request one more token.
+        if any(r is not None for r in self.running):
+            for slot, token in self._decode().items():
+                request = self.running[slot]
+                # 3. Retire: _add_token frees the slot, so the next step() can refill it.
+                if self._add_token(slot, token):
+                    finished.append(request)
+
+        return finished
 
     def run_until_done(self) -> list[Request]:
         """Drive step() until all requests are finished (plumbing)."""

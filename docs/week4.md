@@ -1,7 +1,7 @@
 # Week 4: continuous batching
 
 **Goal:** serve many requests at once without changing anyone's output.
-**Status:** stage 1 (batched decode) done. Next: the `Scheduler` (stage 2), then the static vs continuous benchmark (stage 3).
+**Status:** batched decode (stage 1) and the `Scheduler` (stage 2) are done. Next: the static vs continuous benchmark (stage 3).
 
 Shapes: `B` rows (requests), `T` tokens in this call, `S` columns attended to (cached + new), `H` heads, `V` vocab.
 
@@ -74,17 +74,47 @@ query c                   x  x  x
 3. The first pass feeds all of `ids` (prefill), later ones feed `[B, 1]` (decode).
 4. A row that hits EOS is marked done and its later tokens are dropped, but it stays in the batch until all rows finish. That waste is what the scheduler removes.
 
+## The scheduler
+
+### One cache row per slot
+
+`KVCache` has one bookmark for the whole batch. With passengers boarding at different times, each row needs its own, so `SlotCache` keeps `lengths[i]` per slot:
+
+```
+slot 0   a b c d e . . .     lengths[0] = 5
+slot 1   f g . . . . . .     lengths[1] = 2   <- next token goes in column 2
+```
+
+In a decode step row `i` writes its k/v at column `lengths[i]` and may look at columns `0..lengths[i]`. That gives positions `[N, 1]` and a mask `[N, 1, 1, S]`. Reusing a slot only resets its length: the old text is overwritten or masked, never cleared.
+
+### `step()`: board, move, get off
+
+1. **Board (admit).** For each free slot, take the oldest waiting request and run its prompt `[1, T0]`. The prefill already produces the first new token.
+2. **Move (decode).** One forward pass on `[N, 1]` gives every running request one more token.
+3. **Get off (retire).** A request that reached `max_new_tokens` or EOS leaves, and its slot is free for the next `step()`.
+
+`_add_token` does the "store the token, is it finished?" check for both 1 and 2, because a request that wants one token finishes at boarding.
+
+Prefill and decode are separate forward passes here, which is the simplest correct choice. The cost is that running requests wait while a new prompt is processed. vLLM and others reduce that by cutting long prompts into chunks and mixing them with decode tokens (chunked prefill).
+
 ## Traps and what they taught
 
 | Trap | What goes wrong | Lesson |
 |---|---|---|
 | A padding query with nothing to look at | Softmax over a row of all `-inf` is NaN, and `0 × NaN` is NaN, so it reaches real tokens in the next layer even though they mask it (seen with the manual backend) | Let every query see itself. The padding result is garbage but finite, and nobody reads it |
 | Assuming wrong positions would show up in tests | RoPE hides a constant shift, so the logits still match | Remove a safeguard and measure before claiming it matters |
+| Dropping the token from the prefill | The request loses its first token and `_decode` has nothing to feed | The prefill's last logits are the first new token |
+| Checking "finished?" only after decode | A 1-token request gets 2 tokens | Check after every token, wherever it came from |
+| Refilling only when all slots are empty | It is static batching again | Refill at the start of every step |
 | `is_causal=True` with padding | It knows nothing about padding | Pass one mask that holds both rules |
 
 ## Interview Q&A
 
 - **Why does batching raise throughput?** Decode is limited by per-step costs (reading weights, launching kernels) that don't grow with the batch. Sharing one step among B requests spreads them out.
+- **What does the scheduler do in one step?** Fills free slots from the queue (prefill), decodes one token for all running requests, and removes the finished ones.
+- **Static vs continuous batching?** Static waits for the longest request before starting new ones. Continuous refills a slot as soon as its request finishes.
+- **What happens to the KV cache when a request finishes?** Nothing is cleared. The slot's length is reset and the next request overwrites it.
+- **What is the weakness of this design?** Every slot reserves `max_seq_len` columns even for short requests. PagedAttention fixes that with small blocks.
 - **Why pad on the left for generation?** Every row's next-token logits and next cache column line up.
 - **How do you know batching didn't change the output?** Each row's logits are compared with running that prompt alone, within 1e-4, and the greedy tokens must be equal.
 - **Could batched output still differ on a GPU in fp16?** Yes. Different batch shapes can use different kernels and round differently, which can flip a near-tie argmax. So the real-model check runs in fp32.

@@ -1,8 +1,7 @@
 """Week 4: continuous batching must not change anyone's output.
 
-test_helpers_* check the plumbing and pass already. The test_step_* tests go from easy
-to hard, so write Scheduler.step() against them in order:
-    python -m pytest tests/test_scheduler.py -x -q
+test_helpers_* check the slot cache and model calls. test_step_* check Scheduler.step(),
+one behaviour at a time.
 """
 
 import pytest
@@ -10,6 +9,7 @@ import torch
 
 from nukvah.generate import generate_cached
 from nukvah.scheduler import Request, Scheduler
+from tests.conftest import REAL, REAL_MODEL
 
 
 def make_requests(specs, seed=3):
@@ -127,3 +127,28 @@ def test_scheduler_matches_single_request(tiny_model):
     for r in finished:
         assert r.done
         assert r.output_ids == expected[r.request_id], f"request {r.request_id} differs"
+
+
+@pytest.mark.real
+@pytest.mark.skipif(not REAL, reason="set NUKVAH_REAL=1 to run against the real checkpoint")
+def test_real_model_scheduler_matches_alone():
+    """5 prompts through 2 slots on the real model, in fp32."""
+    from transformers import AutoTokenizer
+
+    from nukvah.model import from_pretrained
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    tok = AutoTokenizer.from_pretrained(REAL_MODEL)
+    model = from_pretrained(REAL_MODEL, dtype=torch.float32, device=device)
+    texts = ["The capital of France is", "Hello", "List three prime numbers:",
+             "Water boils at", "A KV cache makes text generation faster because"]
+    sched = Scheduler(model, max_batch_size=2, max_seq_len=128)
+    for i, (text, n) in enumerate(zip(texts, [32, 4, 16, 1, 24])):
+        sched.add_request(Request(i, tok(text).input_ids, max_new_tokens=n))
+    finished = sched.run_until_done()
+    assert len(finished) == len(texts)
+    for r in finished:
+        print("\n---", texts[r.request_id], "->", tok.decode(r.output_ids))
+        ids = torch.tensor([r.prompt_ids], device=device)
+        ref = generate_cached(model, ids, r.max_new_tokens)[0, len(r.prompt_ids):]
+        assert r.output_ids == ref.tolist()
