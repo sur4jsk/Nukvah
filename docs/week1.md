@@ -150,16 +150,6 @@ How to read it:
 3. **Both are ~10× below the hardware limit.** One token reads all ~1 GB of fp16 weights; a T4 reads ~320 GB/s, so the bandwidth limit is ~300 tok/s. We're overhead-bound: Python and hundreds of tiny kernel launches per token.
 4. **Naive beats HF at short lengths:** less Python bookkeeping per step.
 
-## Interview Q&A
-
-- **RMSNorm vs LayerNorm?** RMSNorm skips mean subtraction and bias, dividing only by the root-mean-square. Cheaper, trains just as well (Llama, Qwen, Mistral).
-- **Why does RoPE give relative position?** q and k are rotated by angles proportional to position, so `q·k` depends only on `m − n`.
-- **Why does GQA shrink the KV cache?** The cache stores k and v per layer per token: `2 × layers × Hkv × Dh`. Qwen2.5-0.5B has 2 KV heads instead of 14, so 7× smaller (12 KiB/token in fp16 instead of 84 KiB).
-- **Why pre-norm?** The residual path is a straight line, so gradients flow through deep stacks. Needs one final norm because the residual stream is never normalised otherwise.
-- **Why tie embeddings?** Reusing the `[V, D]` embedding as the output layer saves 136M parameters.
-- **Why is decode memory-bandwidth bound?** ~2 flops per weight, but every weight must be read once per token, so the GPU waits on memory. Batching shares each weight read.
-- **Why does naive tok/s drop at 512 while HF stays flat?** Without a cache each step re-processes the whole sequence (linear per token, quadratic total). With a cache each step is ~constant cost.
-
 ## How real systems do it
 
 HF `generate`, vLLM and llama.cpp all use a KV cache and usually sample (temperature, top-p) for chat. vLLM applies the LM head only to the last position of each sequence, skipping the `[T, V]` work naive generation throws away.

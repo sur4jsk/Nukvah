@@ -120,15 +120,6 @@ How to read it:
 
 ![~85% of each token's time is overhead, not maths or memory](img/w2-overhead.png)
 
-## Interview Q&A
-
-- **Why is decode memory-bandwidth bound but prefill compute bound?** Prefill processes `T0` tokens per weight read (big matmul, many flops per byte). Decode processes 1 token per weight read (~2 flops per weight). Batching (Week 4) shares each weight read.
-- **KV-cache memory per token for Qwen2.5-0.5B?** `2 × 24 × 2 × 64 × 2 bytes` = 12 KiB in fp16. 384 MiB for 32k; 2.6 GiB with plain MHA.
-- **Why preallocate instead of `torch.cat`?** `cat` allocates and copies everything every step (O(N²) bytes plus allocator churn). Fixed shapes also make CUDA graphs / `torch.compile` possible.
-- **Cache keys before or after RoPE?** After: the rotation is final. And before the GQA repeat, so you store `Hkv` heads, not `H`.
-- **Why is `is_causal` wrong with a cache?** It aligns top-left; new queries on top of `S−T` cached tokens need bottom-right `tril(diagonal=S−T)`.
-- **What does vLLM do differently?** PagedAttention: the cache lives in fixed-size blocks with a block table (like OS virtual memory), so many requests share GPU memory without each reserving `max_len`, and prefixes can be shared.
-
 ## How real systems do it
 
 - **HF Transformers:** `DynamicCache` grows with `torch.cat`; `StaticCache` preallocates like this one so `torch.compile` sees fixed shapes. `cache_position` plays the role of the `S` offset. `attn_implementation="sdpa"` is the default.
