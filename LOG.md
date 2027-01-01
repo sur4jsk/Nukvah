@@ -16,6 +16,13 @@ Template:
 
 ---
 
+## Week 5: go faster
+
+### 2027-01-01: fused INT4 kernel in Triton ([#16](https://github.com/sur4jsk/nukvah/issues/16))
+- Did: `nukvah/triton_int4.py` unpacks the int4 weight in registers and multiplies straight away, for `[B, T, in]` with bias, fp16 or fp32. Switch it on with `kernel="triton"` or `--kernel triton`.
+- Numbers: matches the PyTorch INT4 layer in Triton's CPU interpreter. Speed on the T4 not measured yet.
+- Next: T4 benchmark against 54 ms per token (INT4, group 32) and 24 ms (fp16).
+
 ## Week 4: continuous batching ([notes](docs/week4.md))
 
 ### 2026-12-31: static vs continuous benchmark ([#10](https://github.com/sur4jsk/nukvah/issues/10))

@@ -57,3 +57,12 @@ def test_quantize_model_shrinks_and_still_works(tiny_hf, bits):
     with torch.no_grad():
         assert torch.isfinite(q(ids)).all()
         assert _rel_err(q(ids), fp(ids)) < (0.05 if bits == 8 else 0.5)  # random tiny weights are harsh on int4
+
+
+def test_kernel_option_is_checked():
+    from nukvah.quant import Int4Linear, quantize_model
+
+    with pytest.raises(ValueError, match="kernel must be"):
+        Int4Linear(64, 8, group_size=32, kernel="cuda")
+    with pytest.raises(ValueError, match="only exists for bits=4"):
+        quantize_model(nn.Module(), bits=8, kernel="triton")

@@ -11,6 +11,7 @@ The model (RMSNorm, rotary embeddings, grouped-query attention, SwiGLU MLP, tied
 - Preallocated KV cache and `F.scaled_dot_product_attention` backend; cached output matches uncached exactly.
 - Weight-only int8 quantization (per-channel, symmetric): 36% smaller, perplexity unchanged within 0.3%.
 - Weight-only INT4 quantization (group-wise, packed two per byte): 52-54% smaller, perplexity up 20-41% depending on group size.
+- Optional fused INT4 kernel in Triton (`kernel="triton"`), tested against the PyTorch INT4 layer. T4 speed not measured yet.
 - Batched greedy decoding for prompts of different lengths (left padding + attention mask); each row matches running it alone.
 - Continuous batching scheduler with a fixed number of cache slots; every request's output matches running it alone.
 - Work in progress: everything beyond the above.
@@ -74,6 +75,8 @@ nukvah/
   config.py     model hyperparameters
   model.py      Qwen2 transformer
   generate.py   generation loops
+  quant.py      int8 and INT4 layers
+  triton_int4.py  fused INT4 matmul (Linux + NVIDIA GPU only)
   kv_cache.py   KV cache, and per-slot cache for the scheduler
   scheduler.py  continuous batching
 tests/          parity tests against Hugging Face (tiny random model; real model opt-in)
@@ -100,4 +103,5 @@ pytest tests/test_parity.py -q -k "not cache"   # parity tests on a tiny model (
 NUKVAH_REAL=1 pytest tests -k real -s           # real 0.5B checkpoint (GPU recommended)
 python bench/bench_generate.py --impl naive     # throughput, appended to results/bench.jsonl
 python bench/bench_generate.py --impl hf        # Hugging Face baseline
+python bench/bench_generate.py --impl cached --quant int4 --group-size 32 --kernel triton   # fused INT4 kernel (GPU)
 ```
