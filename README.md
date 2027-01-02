@@ -11,7 +11,7 @@ The model (RMSNorm, rotary embeddings, grouped-query attention, SwiGLU MLP, tied
 - Preallocated KV cache and `F.scaled_dot_product_attention` backend; cached output matches uncached exactly.
 - Weight-only int8 quantization (per-channel, symmetric): 36% smaller, perplexity unchanged within 0.3%.
 - Weight-only INT4 quantization (group-wise, packed two per byte): 52-54% smaller, perplexity up 20-41% depending on group size.
-- Optional fused INT4 kernel in Triton (`kernel="triton"`), tested against the PyTorch INT4 layer. T4 speed not measured yet.
+- Optional fused INT4 kernel in Triton (`kernel="triton"`), 1.66x faster decode than the PyTorch INT4 layer at the same perplexity.
 - Batched greedy decoding for prompts of different lengths (left padding + attention mask); each row matches running it alone.
 - Continuous batching scheduler with a fixed number of cache slots; every request's output matches running it alone.
 - Work in progress: everything beyond the above.
@@ -42,7 +42,19 @@ Same T4 setup, KV cache + SDPA. Perplexity on the first 40k tokens of the WikiTe
 | INT4, group 64 | 463 MB | 19.2 tok/s | 0.52 GB | 23.91 |
 | INT4, group 128 | 457 MB | 19.2 tok/s | 0.51 GB | 26.66 |
 
-Int8 keeps fp16 quality at 64% of the size. INT4 is smaller again but loses quality, least with small groups. Both decode slower than fp16 because each step rebuilds the full fp16 weight before the matmul; a fused kernel (a Week 5 option) would avoid that. The embedding (272 MB, tied to the LM head) stays in fp16. Full write-up: [Week 3](docs/week3.md).
+Int8 keeps fp16 quality at 64% of the size. INT4 is smaller again but loses quality, least with small groups. Both decode slower than fp16 because each step rebuilds the full fp16 weight before the matmul; the fused kernel below avoids that. The embedding (272 MB, tied to the LM head) stays in fp16. Full write-up: [Week 3](docs/week3.md).
+
+### Fused INT4 kernel
+
+fp16 against INT4 (group size 32) with and without the kernel, on the same T4 setup. All speeds are from one session. Speed is at 512 new tokens.
+
+| Weights and kernel | Decode | Time per token | Peak memory | Perplexity |
+|---|---|---|---|---|
+| fp16 | 41.9 tok/s | 23.9 ms | 1.03 GB | 18.90 (Week 3) |
+| INT4, PyTorch | 19.8 tok/s | 50.4 ms | 0.53 GB | 22.69 (Week 3) |
+| INT4, fused Triton kernel | 33.0 tok/s | 30.3 ms | 0.50 GB | 22.69 |
+
+The Triton kernel unpacks the weight in registers during the matmul, so the full fp16 weight is never written to memory. That makes INT4 1.66x faster with the same perplexity. It is still 21% slower than fp16 in tok/s. Full write-up: [Week 5](docs/week5.md).
 
 ### Batching
 
