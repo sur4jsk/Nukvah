@@ -16,6 +16,19 @@ Template:
 
 ---
 
+## Week 5: go faster ([notes](docs/week5.md))
+
+### 2027-01-02: Triton kernel on the T4 ([#16](https://github.com/sur4jsk/nukvah/issues/16))
+- Did: ran the kernel tests and benchmark on Kaggle. All 15 tests pass on the real GPU.
+- Numbers (T4, fp16, 512 new tokens): INT4 19.8 → **33.0 tok/s** (1.66x, 50.4 → 30.3 ms per token). Perplexity unchanged at 22.69. fp16 is still ahead at 41.9 tok/s.
+- Learned: INT4 was slow because it rebuilt the full weight, not because 4-bit is slow.
+- Next: Week 6, the API server. Tuning the kernel is optional and needs a profile first.
+
+### 2027-01-01: fused INT4 kernel in Triton ([#16](https://github.com/sur4jsk/nukvah/issues/16))
+- Did: `nukvah/triton_int4.py` unpacks the int4 weight in registers and multiplies straight away, for `[B, T, in]` with bias, fp16 or fp32. Switch it on with `kernel="triton"` or `--kernel triton`.
+- Numbers: matches the PyTorch INT4 layer in Triton's CPU interpreter. Speed on the T4 not measured yet.
+- Next: T4 benchmark against 54 ms per token (INT4, group 32) and 24 ms (fp16).
+
 ## Week 4: continuous batching ([notes](docs/week4.md))
 
 ### 2026-12-31: static vs continuous benchmark ([#10](https://github.com/sur4jsk/nukvah/issues/10))

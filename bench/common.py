@@ -40,7 +40,8 @@ def sync(device: str) -> None:
         torch.cuda.synchronize()
 
 
-def load_models(model_name: str, impl: str, dtype: torch.dtype, device: str, quant: str = "none", group_size: int = 128):
+def load_models(model_name: str, impl: str, dtype: torch.dtype, device: str, quant: str = "none", group_size: int = 128,
+                kernel: str = "torch"):
     """Returns (model, tokenizer). impl='hf' gives the HF model, anything else gives yours."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -58,5 +59,5 @@ def load_models(model_name: str, impl: str, dtype: torch.dtype, device: str, qua
     if quant != "none":
         from nukvah.quant import quantize_model
 
-        model = quantize_model(model, bits=8 if quant == "int8" else 4, group_size=group_size)
+        model = quantize_model(model, bits=8 if quant == "int8" else 4, group_size=group_size, kernel=kernel)
     return model, tok

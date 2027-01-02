@@ -30,6 +30,8 @@ def main():
     series = defaultdict(dict)  # label -> {new_tokens: tok/s}, latest row wins
     for r in rows:
         label = f'{r["impl"]} {r["dtype"]}' + ("" if r["quant"] == "none" else f' {r["quant"]}')
+        if r.get("kernel") == "triton":
+            label += " triton"
         if r.get("attn"):
             label += f' {r["attn"]}'
 

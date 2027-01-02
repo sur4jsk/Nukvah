@@ -39,6 +39,7 @@ def main():
     p.add_argument("--dtype", choices=list(DTYPES), default="fp16")
     p.add_argument("--quant", choices=["none", "int8", "int4"], default="none")
     p.add_argument("--group-size", type=int, default=128)
+    p.add_argument("--kernel", choices=["torch", "triton"], default="torch", help="INT4 forward (int4 only)")
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--attn", choices=["sdpa", "manual"], default="sdpa",
                    help="attention backend for naive/cached (ignored for hf)")
@@ -53,7 +54,7 @@ def main():
     import nukvah.model
     nukvah.model.ATTN_IMPL = a.attn
 
-    model, tok = load_models(a.model, a.impl, DTYPES[a.dtype], a.device, a.quant, a.group_size)
+    model, tok = load_models(a.model, a.impl, DTYPES[a.dtype], a.device, a.quant, a.group_size, a.kernel)
     msgs = [{"role": "user", "content": PROMPT}]
     text = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
     ids = tok(text, return_tensors="pt").input_ids.to(a.device)
@@ -74,6 +75,7 @@ def main():
         append_row({
             "kind": "generate", "impl": a.impl, "attn": None if a.impl == "hf" else a.attn, "model": a.model, "dtype": a.dtype, "quant": a.quant,
             "group_size": a.group_size if a.quant == "int4" else None,
+            "kernel": a.kernel if a.quant == "int4" else None,
             "device": device_name(a.device), "prompt_len": ids.shape[1], "new_tokens": generated,
             "seconds": round(best, 4), "tok_per_s": round(generated / best, 2),
             "peak_mem_mb": round(torch.cuda.max_memory_allocated() / 1e6, 1) if a.device.startswith("cuda") else None,

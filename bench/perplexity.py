@@ -26,6 +26,7 @@ def main():
     p.add_argument("--dtype", choices=list(DTYPES), default="fp16")
     p.add_argument("--quant", choices=["none", "int8", "int4"], default="none")
     p.add_argument("--group-size", type=int, default=128)
+    p.add_argument("--kernel", choices=["torch", "triton"], default="torch", help="INT4 forward (int4 only)")
     p.add_argument("--ctx", type=int, default=512, help="tokens per window")
     p.add_argument("--max-tokens", type=int, default=40_000, help="evaluate this many tokens")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -35,7 +36,7 @@ def main():
 
     from datasets import load_dataset
 
-    model, tok = load_models(a.model, a.impl, DTYPES[a.dtype], a.device, a.quant, a.group_size)
+    model, tok = load_models(a.model, a.impl, DTYPES[a.dtype], a.device, a.quant, a.group_size, a.kernel)
     text = "\n\n".join(load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")["text"])
     ids = tok(text, return_tensors="pt").input_ids[0][: a.max_tokens]
 
@@ -56,7 +57,8 @@ def main():
 
     append_row({
         "kind": "perplexity", "impl": a.impl, "model": a.model, "dtype": a.dtype, "quant": a.quant,
-        "group_size": a.group_size if a.quant == "int4" else None, "device": device_name(a.device),
+        "group_size": a.group_size if a.quant == "int4" else None,
+        "kernel": a.kernel if a.quant == "int4" else None, "device": device_name(a.device),
         "ctx": a.ctx, "tokens": count, "perplexity": round(ppl, 3), "size_mb": round(model_size_mb(model), 1),
     })
 

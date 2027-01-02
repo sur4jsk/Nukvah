@@ -94,10 +94,22 @@ class Int4Linear(nn.Module):
 
     Smaller groups follow the weights more closely (one outlier spoils fewer
     neighbours) but need more scales, so the model gets bigger.
+
+    kernel="torch" rebuilds the full weight, then calls F.linear. kernel="triton" uses the
+    fused GPU kernel in triton_int4.py. Same weights and same maths, up to rounding.
     """
 
-    def __init__(self, in_features: int, out_features: int, bias: bool = True, group_size: int = 128):
+    def __init__(self, in_features: int, out_features: int, bias: bool = True, group_size: int = 128,
+                 kernel: str = "torch"):
         super().__init__()
+        if kernel not in ("torch", "triton"):
+            raise ValueError(f"kernel must be 'torch' or 'triton', got {kernel!r}")
+        if kernel == "triton":
+            try:
+                from . import triton_int4  # noqa: F401  fail here, not in the first forward
+            except ImportError as e:
+                raise ImportError("kernel='triton' needs Triton (Linux + NVIDIA GPU); use kernel='torch'") from e
+        self.kernel = kernel
         if in_features % 2 or in_features % group_size:
             raise ValueError(f"in_features={in_features} must be even and divisible by group_size={group_size}")
         self.in_features = in_features
@@ -108,8 +120,8 @@ class Int4Linear(nn.Module):
         self.register_buffer("bias", torch.zeros(out_features) if bias else None)
 
     @classmethod
-    def from_linear(cls, linear: nn.Linear, group_size: int = 128) -> "Int4Linear":
-        q = cls(linear.in_features, linear.out_features, linear.bias is not None, group_size)
+    def from_linear(cls, linear: nn.Linear, group_size: int = 128, kernel: str = "torch") -> "Int4Linear":
+        q = cls(linear.in_features, linear.out_features, linear.bias is not None, group_size, kernel)
         w = linear.weight.detach()                                 # [out, in]
         groups = w.float().unflatten(1, (-1, group_size))          # [out, G, group_size], G = in / group_size
         scales = groups.abs().amax(dim=-1).clamp_min(1e-8) / 7     # [out, G]
@@ -123,6 +135,10 @@ class Int4Linear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x [..., in_features] -> [..., out_features]"""
+        if self.kernel == "triton":
+            from .triton_int4 import int4_matmul
+
+            return int4_matmul(x, self.weight_packed, self.scales, self.bias, self.group_size)
         ints = unpack_int4(self.weight_packed)                     # [out, in]
         groups = ints.unflatten(1, (-1, self.group_size)).to(self.scales.dtype)  # [out, G, group_size]
         w = (groups * self.scales[..., None]).flatten(1)           # * [out, G, 1] -> [out, in]
@@ -130,14 +146,17 @@ class Int4Linear(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-def quantize_model(model: nn.Module, bits: int = 8, group_size: int = 128) -> nn.Module:
+def quantize_model(model: nn.Module, bits: int = 8, group_size: int = 128, kernel: str = "torch") -> nn.Module:
     """Replace every nn.Linear inside the transformer blocks with Int8Linear / Int4Linear.
 
     Leave embed_tokens alone (it is an nn.Embedding and is also the tied lm_head).
+    `kernel` picks the INT4 forward: "torch" or "triton" (see Int4Linear).
     Returns the same model object, modified in place.
     """
     if bits not in (4, 8):
         raise ValueError(f"bits must be 4 or 8, got {bits}")
+    if kernel != "torch" and bits != 4:
+        raise ValueError(f"kernel={kernel!r} only exists for bits=4")
 
     # list() because we replace modules while walking the tree.
     for parent in list(model.layers.modules()):
@@ -146,7 +165,7 @@ def quantize_model(model: nn.Module, bits: int = 8, group_size: int = 128) -> nn
                 if bits == 8:
                     new = Int8Linear.from_linear(child)
                 else:
-                    new = Int4Linear.from_linear(child, group_size=group_size)
+                    new = Int4Linear.from_linear(child, group_size=group_size, kernel=kernel)
                 setattr(parent, name, new)
     return model
 
